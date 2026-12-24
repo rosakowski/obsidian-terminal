@@ -59,11 +59,11 @@ export async function GET(
     };
 
     const cached = await getOrSetCache<ChartResponse>(
-      `chart:v3:${symbol}:${sessionMode}`,
-      45,
+      `chart:v4:${symbol}:${sessionMode}`,
+      30,
       ['chart', `chart:${symbol}`],
       async () => {
-        const [clockRes, sipRes, snaps, finnhubQuote] = await Promise.all([
+        const [clockRes, sipRes, snaps] = await Promise.all([
           getOrSetCache(
             'alpaca:clock',
             45,
@@ -72,13 +72,10 @@ export async function GET(
             creds.isByok
           ),
           fetchSipHourlyBarsComplete([symbol], alpacaAuth, {
-            lookbackDays: 38,
+            lookbackDays: 35,
             concurrency: 1,
           }),
           fetchIexSnapshots([symbol], alpacaAuth),
-          creds.finnhubKey
-            ? fetchFinnhubQuote(symbol, creds.finnhubKey)
-            : Promise.resolve(null),
         ]);
 
         const meta = getSymbolMeta(symbol);
@@ -90,30 +87,15 @@ export async function GET(
         }
 
         const iex = extractSnapshotLiveQuote(snaps[symbol]);
+        // Only fall back to Finnhub /quote if Alpaca IEX snapshot lacked a trade,
+        // preserving Finnhub's 60 req/min budget for Earnings & SEC Form 4 Research.
+        const finnhubQuote =
+          (!iex.price || !iex.timestampSec) && creds.finnhubKey
+            ? await fetchFinnhubQuote(symbol, creds.finnhubKey)
+            : null;
         let liveStitched = false;
 
-        // Stitch freshest forming price (prefer Finnhub real-time quote if newer than IEX, else IEX)
-        const useFinnhub =
-          finnhubQuote &&
-          finnhubQuote.price > 0 &&
-          (!iex.timestampSec || finnhubQuote.timestampSec >= iex.timestampSec);
-
-        if (useFinnhub && finnhubQuote) {
-          const st = stitchLiveQuoteIntoBars(
-            fullBars,
-            finnhubQuote.price,
-            finnhubQuote.timestampSec,
-            sessionMode,
-            {
-              high: iex.high ?? finnhubQuote.price,
-              low: iex.low ?? finnhubQuote.price,
-              open: iex.open,
-              volume: iex.volume,
-            }
-          );
-          fullBars = st.bars;
-          liveStitched = st.stitched;
-        } else if (iex.price && iex.timestampSec) {
+        if (iex.price && iex.timestampSec) {
           const st = stitchLiveQuoteIntoBars(
             fullBars,
             iex.price,
@@ -124,6 +106,19 @@ export async function GET(
               low: iex.low,
               open: iex.open,
               volume: iex.volume,
+            }
+          );
+          fullBars = st.bars;
+          liveStitched = st.stitched;
+        } else if (finnhubQuote && finnhubQuote.price > 0) {
+          const st = stitchLiveQuoteIntoBars(
+            fullBars,
+            finnhubQuote.price,
+            finnhubQuote.timestampSec,
+            sessionMode,
+            {
+              high: finnhubQuote.price,
+              low: finnhubQuote.price,
             }
           );
           fullBars = st.bars;

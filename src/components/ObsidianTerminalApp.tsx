@@ -244,18 +244,28 @@ export function ObsidianTerminalApp() {
     fetchScan(false);
   }, [byokLoaded, fetchScan]);
 
-  // Periodic background sweep refresh every 150s when tab visible & market active
+  // Periodic background sweep refresh during active market hours only
+  // (pauses automatically when market is closed so zero free-tier quota is wasted overnight/weekends)
   useEffect(() => {
-    if (!byokLoaded) return;
+    if (!byokLoaded || !scanData) return;
+    const isMarketActive =
+      scanData.marketStatus.isOpen ||
+      (filters.sessionMode === 'ext' &&
+        (scanData.marketStatus.phase === 'pre_market' ||
+          scanData.marketStatus.phase === 'after_hours'));
+    if (!isMarketActive) return;
+
     const id = setInterval(() => {
       if (document.visibilityState === 'visible') {
         fetchScan(false);
       }
-    }, 150_000);
+    }, 125_000);
     return () => clearInterval(id);
-  }, [byokLoaded, fetchScan]);
+  }, [byokLoaded, scanData, filters.sessionMode, fetchScan]);
 
-  // Stage-2 Live Quote Polling for top-50 On-Deck stocks (every 25s during active market)
+  // Stage-2 Live Quote Polling for top-50 On-Deck stocks (every 20s during active market)
+  // Shares ONE single batched Alpaca IEX snapshot request across all visitors (3 req/min total)
+  // and updates BOTH the scanner table AND the active chart's forming 2H candle + exact Wilder RSI(14).
   useEffect(() => {
     if (!scanData || simulatorOn) return;
     const isLiveMarket =
@@ -264,15 +274,19 @@ export function ObsidianTerminalApp() {
         (scanData.marketStatus.phase === 'pre_market' ||
           scanData.marketStatus.phase === 'after_hours'));
 
-    if (!isLiveMarket || scanData.onDeckSymbols.length === 0) return;
+    if (!isLiveMarket) return;
+
+    // Keep pollTargets identical across all shared visitors so everyone shares ONE 20s cached IEX call!
+    const pollTargets = scanData.onDeckSymbols.slice(0, 50);
+
+    if (pollTargets.length === 0) return;
 
     const pollQuotes = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
         const qs = new URLSearchParams({
-          symbols: scanData.onDeckSymbols.slice(0, 50).join(','),
+          symbols: pollTargets.join(','),
         });
-        if (selectedSymbol) qs.set('primary', selectedSymbol);
         const res = await fetch(`/api/quotes?${qs.toString()}`, {
           headers: buildByokHeaders(byok),
         });
@@ -287,7 +301,6 @@ export function ObsidianTerminalApp() {
             const q = qMap[row.symbol];
             if (!q || !q.price) return row;
             const pctMove = row.price > 0 ? (q.price - row.price) / row.price : 0;
-            // Subtle responsiveness adjustment between full 2H bar recalculations
             const estRsi = round2(
               Math.max(1, Math.min(99, row.rsi + pctMove * 180))
             );
@@ -304,12 +317,58 @@ export function ObsidianTerminalApp() {
             };
           });
         });
+
+        // Live-stitch the currently displayed chart's forming 2H candle & exact Wilder RSI(14)
+        const liveSelected = selectedSymbol ? qMap[selectedSymbol] : undefined;
+        if (liveSelected && liveSelected.price > 0) {
+          setChartData((prevChart) => {
+            if (
+              !prevChart ||
+              prevChart.symbol !== selectedSymbol ||
+              prevChart.bars.length < 16
+            ) {
+              return prevChart;
+            }
+            const bars = prevChart.bars.slice();
+            const last = { ...bars[bars.length - 1] };
+            last.close = liveSelected.price;
+            last.high = round2(Math.max(last.high, liveSelected.price));
+            last.low = round2(Math.min(last.low, liveSelected.price));
+            last.isForming = true;
+            bars[bars.length - 1] = last;
+
+            const recomputed = computeWilderRsiSeries(bars, 14);
+            const liveRsi = recomputed[recomputed.length - 1];
+            const nextRsi = prevChart.rsi.slice();
+            if (nextRsi.length > 0 && liveRsi !== null) {
+              nextRsi[nextRsi.length - 1] = { time: last.time, value: liveRsi };
+            }
+
+            return {
+              ...prevChart,
+              bars,
+              rsi: nextRsi,
+              latestPrice: liveSelected.price,
+              changePct:
+                liveSelected.changePct ||
+                (prevChart.prevClose > 0
+                  ? round2(
+                      ((liveSelected.price - prevChart.prevClose) /
+                        prevChart.prevClose) *
+                        100
+                    )
+                  : prevChart.changePct),
+              latestRsi: liveRsi ?? prevChart.latestRsi,
+              liveStitched: true,
+            };
+          });
+        }
       } catch {
         // Silent retry on next poll
       }
     };
 
-    const timer = setInterval(pollQuotes, 25_000);
+    const timer = setInterval(pollQuotes, 20_000);
     return () => clearInterval(timer);
   }, [scanData, simulatorOn, filters.sessionMode, selectedSymbol, byok]);
 

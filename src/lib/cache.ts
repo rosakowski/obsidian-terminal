@@ -7,6 +7,7 @@ interface LocalEntry<T> {
 }
 
 const localStore = new Map<string, LocalEntry<unknown>>();
+const inflightMap = new Map<string, Promise<CachedPayload<unknown>>>();
 const isVercelRuntime = Boolean(process.env.VERCEL);
 
 export interface CachedPayload<T> {
@@ -16,10 +17,11 @@ export interface CachedPayload<T> {
 }
 
 /**
- * Two-tier cache helper:
+ * Two-tier cache helper with in-flight single-flight coalescing:
+ * - Prevents cache-stampede bursts (multiple simultaneous requests share one upstream fetch).
  * - On Vercel deployments: uses Vercel Runtime Cache (`getCache()` from `@vercel/functions`),
  *   persisting across Fluid Compute instances in the region at $0 cost.
- * - Locally (`next dev`): falls back seamlessly to an in-process TTL Map.
+ * - Locally (`next dev`): uses an in-process TTL Map.
  */
 export async function getOrSetCache<T>(
   key: string,
@@ -36,64 +38,80 @@ export async function getOrSetCache<T>(
   const now = Date.now();
   const namespacedKey = `obsidian:v1:${key}`;
 
-  // 1. Fast in-process read (also serves local dev & Fluid Compute hot hits)
+  // 1. Fast in-process read
   const localHit = localStore.get(namespacedKey) as LocalEntry<T> | undefined;
   if (localHit && localHit.expiresAt > now) {
     return { data: localHit.value, cachedAt: localHit.cachedAt, fromCache: true };
   }
 
-  // 2. Vercel Runtime Cache read (when deployed on Vercel)
-  if (isVercelRuntime) {
-    try {
-      const runtimeCache = getCache({ namespace: 'obsidian-terminal' });
-      const remoteHit = (await runtimeCache.get(namespacedKey)) as
-        | { value: T; cachedAt: number }
-        | null
-        | undefined;
-      if (remoteHit && remoteHit.value !== undefined) {
-        localStore.set(namespacedKey, {
-          value: remoteHit.value,
-          cachedAt: remoteHit.cachedAt,
-          expiresAt: now + ttlSeconds * 1000,
-        });
-        return {
-          data: remoteHit.value,
-          cachedAt: remoteHit.cachedAt,
-          fromCache: true,
-        };
+  // 2. Coalesce concurrent cold-cache requests on the same instance
+  const existingInflight = inflightMap.get(namespacedKey) as
+    | Promise<CachedPayload<T>>
+    | undefined;
+  if (existingInflight) {
+    return existingInflight;
+  }
+
+  const work = (async (): Promise<CachedPayload<T>> => {
+    // 3. Vercel Runtime Cache read
+    if (isVercelRuntime) {
+      try {
+        const runtimeCache = getCache({ namespace: 'obsidian-terminal' });
+        const remoteHit = (await runtimeCache.get(namespacedKey)) as
+          | { value: T; cachedAt: number }
+          | null
+          | undefined;
+        if (remoteHit && remoteHit.value !== undefined) {
+          localStore.set(namespacedKey, {
+            value: remoteHit.value,
+            cachedAt: remoteHit.cachedAt,
+            expiresAt: Date.now() + ttlSeconds * 1000,
+          });
+          return {
+            data: remoteHit.value,
+            cachedAt: remoteHit.cachedAt,
+            fromCache: true,
+          };
+        }
+      } catch (err) {
+        console.error('[cache] runtime cache read failed, continuing:', err);
       }
-    } catch (err) {
-      console.error('[cache] runtime cache read failed, continuing:', err);
     }
-  }
 
-  // 3. Cache miss -> fetch fresh data
-  const data = await fetcher();
-  const cachedAt = Date.now();
+    // 4. Cache miss -> fetch fresh data
+    const data = await fetcher();
+    const cachedAt = Date.now();
 
-  // Keep local map bounded
-  if (localStore.size > 400) {
-    const firstKey = localStore.keys().next().value;
-    if (firstKey) localStore.delete(firstKey);
-  }
-  localStore.set(namespacedKey, {
-    value: data,
-    cachedAt,
-    expiresAt: cachedAt + ttlSeconds * 1000,
-  });
-
-  if (isVercelRuntime) {
-    try {
-      const runtimeCache = getCache({ namespace: 'obsidian-terminal' });
-      await runtimeCache.set(
-        namespacedKey,
-        { value: data, cachedAt },
-        { ttl: ttlSeconds, tags, name: key.slice(0, 64) }
-      );
-    } catch (err) {
-      console.error('[cache] runtime cache write failed:', err);
+    if (localStore.size > 400) {
+      const firstKey = localStore.keys().next().value;
+      if (firstKey) localStore.delete(firstKey);
     }
-  }
+    localStore.set(namespacedKey, {
+      value: data,
+      cachedAt,
+      expiresAt: cachedAt + ttlSeconds * 1000,
+    });
 
-  return { data, cachedAt, fromCache: false };
+    if (isVercelRuntime) {
+      try {
+        const runtimeCache = getCache({ namespace: 'obsidian-terminal' });
+        await runtimeCache.set(
+          namespacedKey,
+          { value: data, cachedAt },
+          { ttl: ttlSeconds, tags, name: key.slice(0, 64) }
+        );
+      } catch (err) {
+        console.error('[cache] runtime cache write failed:', err);
+      }
+    }
+
+    return { data, cachedAt, fromCache: false };
+  })();
+
+  inflightMap.set(namespacedKey, work as Promise<CachedPayload<unknown>>);
+  try {
+    return await work;
+  } finally {
+    inflightMap.delete(namespacedKey);
+  }
 }

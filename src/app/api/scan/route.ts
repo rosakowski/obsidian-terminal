@@ -156,14 +156,15 @@ async function runTwoStageLiveScan(params: {
     }
 
     scored.sort((a, b) => a.score - b.score);
-    deepSymbols = scored.slice(0, 72).map((s) => s.symbol);
+    deepSymbols = scored.slice(0, 56).map((s) => s.symbol);
   }
 
-  // Stage 2: Fetch COMPLETE 38-day 1Hour SIP bars + live IEX snapshots in parallel
+  // Stage 2: Fetch COMPLETE 35-day 1Hour SIP bars + live IEX snapshots in parallel
+  // (~75-85 calls total across Stage 1+2, staying safely under Alpaca's 200 req/min free cap)
   const [hourlyRes, rawSnaps] = await Promise.all([
     fetchSipHourlyBarsComplete(deepSymbols, alpacaAuth, {
-      lookbackDays: 38,
-      concurrency: 10,
+      lookbackDays: 35,
+      concurrency: 6,
     }),
     fetchIexSnapshots(deepSymbols, alpacaAuth),
   ]);
@@ -298,19 +299,25 @@ export async function GET(request: Request) {
       secretKey: creds.alpacaSecretKey,
     };
 
-    const skipCache =
-      creds.isByok || usedCustomUniverse || forceRefresh || !isDefaultPriceBand;
-    const cacheKey = isDefaultPriceBand
-      ? `scan:v3:${sessionMode}:default`
-      : `scan:v3:${sessionMode}:${Math.floor(minP)}-${Math.ceil(maxP)}`;
+    // Quota shield: only BYOK users can bypass server cache on demand.
+    // Shared visitors always hit the 150s shared cache (or a minimum 60s refresh floor).
+    const skipCache = creds.isByok;
+    const effectiveTtl = forceRefresh && !creds.isByok ? 60 : 150;
+    const boundedCustom =
+      usedCustomUniverse && !creds.isByok ? symbols.slice(0, 30) : symbols;
+    const cacheKey = usedCustomUniverse
+      ? `scan:v4:${sessionMode}:custom:${boundedCustom.slice().sort().join(',')}`
+      : isDefaultPriceBand
+        ? `scan:v4:${sessionMode}:default`
+        : `scan:v4:${sessionMode}:${Math.floor(minP / 10) * 10}-${Math.ceil(maxP / 10) * 10}`;
 
     const cached = await getOrSetCache<ScanResponse>(
       cacheKey,
-      150,
+      effectiveTtl,
       ['scan', `scan:${sessionMode}`],
       () =>
         runTwoStageLiveScan({
-          symbols,
+          symbols: boundedCustom,
           sessionMode,
           alpacaAuth,
           finnhubKey: creds.finnhubKey,
@@ -335,8 +342,8 @@ export async function GET(request: Request) {
 
     return NextResponse.json(payload, {
       headers: buildCacheHeaders(
-        creds.isByok || usedCustomUniverse || !isDefaultPriceBand,
-        120,
+        creds.isByok,
+        forceRefresh ? 45 : 120,
         60
       ),
     });
@@ -366,9 +373,14 @@ export async function POST(request: Request) {
 
     const parsed = parseCustomTickers(rawList, 500);
     const usedCustomUniverse = parsed.length > 0;
-    const symbols = usedCustomUniverse ? parsed : DEFAULT_SYMBOLS;
-
     const creds = resolveCredentials(request);
+    // Protect shared free quota on custom POST lists (up to 30 tickers shared, full 500 in BYOK)
+    const symbols = usedCustomUniverse
+      ? creds.isByok
+        ? parsed
+        : parsed.slice(0, 30)
+      : DEFAULT_SYMBOLS;
+
     if (!creds.hasAlpaca || !creds.alpacaKeyId || !creds.alpacaSecretKey) {
       return NextResponse.json(
         buildDemoScanResponse(symbols, sessionMode, usedCustomUniverse),
@@ -376,24 +388,38 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await runTwoStageLiveScan({
-      symbols,
-      sessionMode,
-      alpacaAuth: {
-        keyId: creds.alpacaKeyId,
-        secretKey: creds.alpacaSecretKey,
-      },
-      finnhubKey: creds.finnhubKey,
-      dataMode: creds.dataMode,
-      usedCustomUniverse,
-      isByok: creds.isByok,
-      priceBandMin: typeof body.minP === 'number' ? body.minP : 0,
-      priceBandMax: typeof body.maxP === 'number' ? body.maxP : 10000,
-    });
+    const customCacheKey = `scan:v4:${sessionMode}:post:${symbols.slice().sort().join(',')}`;
+    const cached = await getOrSetCache<ScanResponse>(
+      customCacheKey,
+      120,
+      ['scan', 'scan:custom'],
+      () =>
+        runTwoStageLiveScan({
+          symbols,
+          sessionMode,
+          alpacaAuth: {
+            keyId: creds.alpacaKeyId!,
+            secretKey: creds.alpacaSecretKey!,
+          },
+          finnhubKey: creds.finnhubKey,
+          dataMode: creds.dataMode,
+          usedCustomUniverse,
+          isByok: creds.isByok,
+          priceBandMin: typeof body.minP === 'number' ? body.minP : 0,
+          priceBandMax: typeof body.maxP === 'number' ? body.maxP : 10000,
+        }),
+      creds.isByok
+    );
 
-    return NextResponse.json(result, {
-      headers: { 'Cache-Control': 'private, no-store' },
-    });
+    const cacheAgeSec = Math.max(
+      0,
+      Math.round((Date.now() - cached.cachedAt) / 1000)
+    );
+
+    return NextResponse.json(
+      { ...cached.data, cacheAgeSec },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   } catch (err) {
     console.error('[api/scan] POST error:', err);
     return NextResponse.json(

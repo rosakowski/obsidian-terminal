@@ -6,7 +6,6 @@ import {
 } from '@/lib/alpaca';
 import { getOrSetCache } from '@/lib/cache';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
-import { fetchFinnhubQuote } from '@/lib/finnhub';
 import { round2 } from '@/lib/indicators';
 import { computeFallbackMarketStatus } from '@/lib/market-hours';
 import { parseCustomTickers } from '@/lib/universe';
@@ -14,11 +13,15 @@ import type { QuotesPatchItem, QuotesResponse } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
+/**
+ * High-frequency live quote stitcher for top-50 On-Deck tickers during market hours.
+ * Uses ONE single batched Alpaca IEX snapshot call (cached 20s across all shared visitors
+ * = max 3 Alpaca calls/min total, 0 Finnhub calls/min).
+ */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const symbolsRaw = url.searchParams.get('symbols') ?? '';
-    const primary = url.searchParams.get('primary')?.trim().toUpperCase() || '';
     const symbols = parseCustomTickers(symbolsRaw, 50);
 
     const creds = resolveCredentials(request);
@@ -47,11 +50,11 @@ export async function GET(request: Request) {
     const sortedKey = symbols.slice().sort().join(',');
 
     const cached = await getOrSetCache<QuotesResponse>(
-      `quotes:${sortedKey}:${primary}`,
+      `quotes:v2:${sortedKey}`,
       20,
       ['quotes'],
       async () => {
-        const [clockRes, snaps, primaryFinnhub] = await Promise.all([
+        const [clockRes, snaps] = await Promise.all([
           getOrSetCache(
             'alpaca:clock',
             45,
@@ -60,9 +63,6 @@ export async function GET(request: Request) {
             creds.isByok
           ),
           fetchIexSnapshots(symbols, alpacaAuth),
-          primary && creds.finnhubKey
-            ? fetchFinnhubQuote(primary, creds.finnhubKey)
-            : Promise.resolve(null),
         ]);
 
         const quotes: Record<string, QuotesPatchItem> = {};
@@ -82,16 +82,6 @@ export async function GET(request: Request) {
               source: 'iex_stitch',
             };
           }
-        }
-
-        if (primary && primaryFinnhub && primaryFinnhub.price > 0) {
-          quotes[primary] = {
-            symbol: primary,
-            price: round2(primaryFinnhub.price),
-            changePct: round2(primaryFinnhub.changePct),
-            timestamp: primaryFinnhub.timestampSec,
-            source: 'finnhub_stitch',
-          };
         }
 
         return {

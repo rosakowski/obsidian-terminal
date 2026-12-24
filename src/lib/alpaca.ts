@@ -102,7 +102,7 @@ async function fetchPaginatedBars(
     });
 
     if (res.status === 429) {
-      await new Promise((r) => setTimeout(r, 850));
+      await new Promise((r) => setTimeout(r, 1400));
       res = await fetch(url, {
         headers: alpacaHeaders(auth),
         signal: AbortSignal.timeout(15000),
