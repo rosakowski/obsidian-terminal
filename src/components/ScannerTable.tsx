@@ -1,0 +1,424 @@
+'use client';
+
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  FileSearch,
+} from 'lucide-react';
+import type { ScanRow } from '@/lib/types';
+
+type SortKey =
+  | 'distanceTo30'
+  | 'symbol'
+  | 'price'
+  | 'changePct'
+  | 'rsi'
+  | 'avgVolume';
+
+interface ScannerTableProps {
+  rows: ScanRow[];
+  totalOnDeck: number;
+  totalEarningsFlagged: number;
+  selectedSymbol: string;
+  isLoading: boolean;
+  onSelectSymbol: (symbol: string) => void;
+  onOpenResearch: (symbol: string) => void;
+  onShowOnDeck?: () => void;
+}
+
+function formatVolume(vol: number): string {
+  if (vol >= 1_000_000_000) return `${(vol / 1_000_000_000).toFixed(1)}B`;
+  if (vol >= 1_000_000) return `${(vol / 1_000_000).toFixed(1)}M`;
+  if (vol >= 1_000) return `${(vol / 1_000).toFixed(0)}K`;
+  return String(vol);
+}
+
+function RsiSparkline({ values }: { values: number[] }) {
+  if (values.length < 2) return null;
+  const w = 52;
+  const h = 18;
+  const minVal = 15;
+  const maxVal = 75;
+  const clamp = (v: number) => Math.max(minVal, Math.min(maxVal, v));
+  const yOf = (v: number) => h - ((clamp(v) - minVal) / (maxVal - minVal)) * h;
+  const y30 = yOf(30);
+
+  const pts = values
+    .map((v, i) => {
+      const x = (i / (values.length - 1)) * w;
+      return `${x.toFixed(1)},${yOf(v).toFixed(1)}`;
+    })
+    .join(' ');
+
+  const last = values[values.length - 1];
+  const stroke =
+    last <= 32 && last >= 28
+      ? '#00d4ff'
+      : last < 28
+        ? '#ff3b5c'
+        : '#8ca0ba';
+
+  return (
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="hidden shrink-0 sm:block"
+      aria-hidden="true"
+    >
+      <line
+        x1={0}
+        y1={y30}
+        x2={w}
+        y2={y30}
+        stroke="#00d4ff"
+        strokeOpacity={0.35}
+        strokeWidth={0.8}
+        strokeDasharray="2,2"
+      />
+      <polyline
+        fill="none"
+        stroke={stroke}
+        strokeWidth={1.3}
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        points={pts}
+      />
+    </svg>
+  );
+}
+
+function SignalBadge({ row }: { row: ScanRow }) {
+  if (row.signal === 'crossed_above') {
+    return (
+      <span className="inline-flex whitespace-nowrap items-center rounded border border-[#00e676]/40 bg-[#00e676]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#00e676]">
+        CROSS ↑30
+      </span>
+    );
+  }
+  if (row.signal === 'crossed_below') {
+    return (
+      <span className="inline-flex whitespace-nowrap items-center rounded border border-[#ff3b5c]/45 bg-[#ff3b5c]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#ff5c77]">
+        CROSS ↓30
+      </span>
+    );
+  }
+  if (row.signal === 'touching') {
+    return (
+      <span className="inline-flex whitespace-nowrap items-center rounded border border-[#00d4ff]/45 bg-[#00d4ff]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#00d4ff]">
+        TOUCH 30
+      </span>
+    );
+  }
+  if (row.isOnDeck) {
+    return (
+      <span className="inline-flex whitespace-nowrap items-center rounded border border-[#2a3448] bg-[#121722] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#9aa7bd]">
+        ON-DECK
+      </span>
+    );
+  }
+  return (
+    <span className="font-mono text-[10px] text-[#5c677a]">—</span>
+  );
+}
+
+export function ScannerTable({
+  rows,
+  totalOnDeck,
+  totalEarningsFlagged,
+  selectedSymbol,
+  isLoading,
+  onSelectSymbol,
+  onOpenResearch,
+  onShowOnDeck,
+}: ScannerTableProps) {
+  const [sortKey, setSortKey] = useState<SortKey>('distanceTo30');
+  const [sortAsc, setSortAsc] = useState(true);
+
+  const toggleSort = (key: SortKey) => {
+    if (sortKey === key) {
+      setSortAsc((v) => !v);
+    } else {
+      setSortKey(key);
+      setSortAsc(key === 'symbol' || key === 'distanceTo30' || key === 'rsi');
+    }
+  };
+
+  const sortedRows = useMemo(() => {
+    const dir = sortAsc ? 1 : -1;
+    return rows.toSorted((a, b) => {
+      switch (sortKey) {
+        case 'symbol':
+          return a.symbol.localeCompare(b.symbol) * dir;
+        case 'price':
+          return (a.price - b.price) * dir;
+        case 'changePct':
+          return (a.changePct - b.changePct) * dir;
+        case 'rsi':
+          return (a.rsi - b.rsi) * dir;
+        case 'avgVolume':
+          return (a.avgVolume - b.avgVolume) * dir;
+        case 'distanceTo30':
+        default:
+          return (Math.abs(a.distanceTo30) - Math.abs(b.distanceTo30)) * dir;
+      }
+    });
+  }, [rows, sortKey, sortAsc]);
+
+  const SortIcon = ({ col }: { col: SortKey }) => {
+    if (sortKey !== col) {
+      return <ArrowUpDown className="h-3 w-3 opacity-35" />;
+    }
+    return sortAsc ? (
+      <ArrowUp className="h-3 w-3 text-[#00d4ff]" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-[#00d4ff]" />
+    );
+  };
+
+  return (
+    <div className="flex h-full min-h-[420px] flex-col overflow-hidden rounded-lg border border-[#1b212d] bg-[#080a0f]">
+      {/* Table Top Telemetry Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1b212d] bg-[#0b0e15] px-3 py-2">
+        <div className="flex items-center gap-3 font-mono text-[11px]">
+          <span className="font-semibold tracking-wider text-white uppercase">
+            Scanner Results
+          </span>
+          <span className="text-[#6d798f]">|</span>
+          <span className="text-[#8e9ab0]">
+            Showing <strong className="text-[#00d4ff] tabular-nums">{rows.length}</strong>
+          </span>
+          <span className="hidden text-[#8e9ab0] sm:inline">
+            On-Deck (22–38):{' '}
+            <strong className="text-[#d6dfec] tabular-nums">{totalOnDeck}</strong>
+          </span>
+          {totalEarningsFlagged > 0 ? (
+            <span className="inline-flex items-center gap-1 text-[#ffb300]">
+              <AlertTriangle className="h-3 w-3" />
+              <span className="tabular-nums">{totalEarningsFlagged} ER&lt;7d</span>
+            </span>
+          ) : null}
+        </div>
+        <span className="font-mono text-[10px] text-[#5e6a7e]">
+          ↑/↓ keys navigate · click row for 30D 2H chart
+        </span>
+      </div>
+
+      {/* Scrollable Table */}
+      <div className="flex-1 overflow-auto">
+        {isLoading && rows.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+            <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#1e293b] border-t-[#00d4ff]" />
+            <div className="font-mono text-xs text-[#9aa7bd]">
+              Scanning ~500 liquid US equities via Consolidated SIP 2H bars…
+            </div>
+            <div className="font-mono text-[11px] text-[#5e6a7e]">
+              Computing 48-day warmed Wilder RSI(14) & stitching live quotes
+            </div>
+          </div>
+        ) : sortedRows.length === 0 ? (
+          <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
+            <p className="font-mono text-sm text-[#b3bece]">
+              No matching equities under current filter criteria
+            </p>
+            <p className="max-w-sm text-xs text-[#6d798f]">
+              Try switching to <strong className="text-[#00d4ff]">All On-Deck (&lt; 38)</strong>,
+              widening the price/RSI band, or toggling <strong className="text-white">Tick Sim</strong>.
+            </p>
+            {totalOnDeck > 0 && onShowOnDeck ? (
+              <button
+                type="button"
+                onClick={onShowOnDeck}
+                className="mt-1 rounded border border-[#00d4ff]/50 bg-[#00d4ff]/12 px-3 py-1.5 font-mono text-xs font-semibold text-[#00d4ff] transition hover:bg-[#00d4ff]/20"
+              >
+                View {totalOnDeck} On-Deck (&lt; 38) Equit{totalOnDeck === 1 ? 'y' : 'ies'}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <table className="w-full border-collapse text-left">
+            <thead className="sticky top-0 z-10 border-b border-[#1b212d] bg-[#0b0e15] font-mono text-[10px] uppercase tracking-wider text-[#78859b]">
+              <tr>
+                <th className="px-2.5 py-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('symbol')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Ticker <SortIcon col="symbol" />
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('price')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Price <SortIcon col="price" />
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('changePct')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Chg % <SortIcon col="changePct" />
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('rsi')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    RSI(14) <SortIcon col="rsi" />
+                  </button>
+                </th>
+                <th className="px-2 py-2">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('distanceTo30')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Signal <SortIcon col="distanceTo30" />
+                  </button>
+                </th>
+                <th className="hidden px-2 py-2 text-right md:table-cell">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('avgVolume')}
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Avg Vol <SortIcon col="avgVolume" />
+                  </button>
+                </th>
+                <th className="px-2 py-2 text-right">Risk</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#141923] font-mono text-xs">
+              {sortedRows.map((row) => {
+                const isSelected = row.symbol === selectedSymbol;
+                const chgColor =
+                  row.changePct > 0
+                    ? 'text-[#00e676]'
+                    : row.changePct < 0
+                      ? 'text-[#ff3b5c]'
+                      : 'text-[#8e9ab0]';
+
+                const rsiTextColor =
+                  row.rsi <= 30.5 && row.rsi >= 27.5
+                    ? 'text-[#00d4ff]'
+                    : row.rsi < 27.5
+                      ? 'text-[#ff5c77]'
+                      : 'text-[#dce4f0]';
+
+                return (
+                  <tr
+                    key={row.symbol}
+                    onClick={() => onSelectSymbol(row.symbol)}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#00d4ff]/[0.09] shadow-[inset_3px_0_0_#00d4ff]'
+                        : 'hover:bg-[#111622]'
+                    }`}
+                  >
+                    {/* Symbol & Name */}
+                    <td className="px-2.5 py-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold tracking-wide text-white">
+                          {row.symbol}
+                        </span>
+                        {row.liveStitched ? (
+                          <span
+                            title="Forming 2H candle live-stitched via IEX/Finnhub"
+                            className="h-1.5 w-1.5 rounded-full bg-[#00e676]"
+                          />
+                        ) : null}
+                      </div>
+                      <div className="max-w-[125px] truncate font-sans text-[10px] text-[#6d798f]">
+                        {row.name}
+                      </div>
+                    </td>
+
+                    {/* Price */}
+                    <td className="px-2 py-2 text-right font-medium text-[#edf2f7] tabular-nums">
+                      ${row.price.toFixed(2)}
+                    </td>
+
+                    {/* % Chg */}
+                    <td className={`px-2 py-2 text-right tabular-nums ${chgColor}`}>
+                      {row.changePct > 0 ? '+' : ''}
+                      {row.changePct.toFixed(2)}%
+                    </td>
+
+                    {/* RSI(14) + Sparkline */}
+                    <td className="px-2 py-2">
+                      <div className="flex items-center justify-end gap-2">
+                        <RsiSparkline values={row.sparkline} />
+                        <div className="text-right">
+                          <div className={`font-bold tabular-nums ${rsiTextColor}`}>
+                            {row.rsi.toFixed(2)}
+                          </div>
+                          <div className="text-[10px] text-[#606c80] tabular-nums">
+                            {row.rsiDelta >= 0 ? '+' : ''}
+                            {row.rsiDelta.toFixed(1)}
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+
+                    {/* Signal */}
+                    <td className="px-2 py-2">
+                      <SignalBadge row={row} />
+                    </td>
+
+                    {/* Avg Vol */}
+                    <td className="hidden px-2 py-2 text-right text-[#9aa7bd] tabular-nums md:table-cell">
+                      {formatVolume(row.avgVolume)}
+                    </td>
+
+                    {/* Risk & Research Trigger */}
+                    <td className="px-2 py-2 text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        {row.erWithin7d ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenResearch(row.symbol);
+                            }}
+                            title={`Earnings Warning: Reports ${row.earnings?.date} (in ${row.earnings?.daysAway}d). Click for catalysts.`}
+                            className="inline-flex items-center gap-1 rounded border border-[#ffb300]/55 bg-[#ffb300]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#ffb300] transition hover:bg-[#ffb300]/25"
+                          >
+                            <AlertTriangle className="h-2.5 w-2.5" />
+                            <span>ER&lt;7d</span>
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenResearch(row.symbol);
+                          }}
+                          title={`Open Risk, Earnings, SEC Form 4 Insiders & News for ${row.symbol}`}
+                          className="inline-flex items-center justify-center rounded border border-[#222a38] bg-[#0e121b] p-1 text-[#8c98ad] transition hover:border-[#00d4ff]/50 hover:text-[#00d4ff]"
+                          aria-label={`Research ${row.symbol}`}
+                        >
+                          <FileSearch className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
