@@ -58,13 +58,20 @@ export function buildCacheHeaders(
   sMaxAgeSec: number,
   staleWhileRevalidateSec: number
 ): Record<string, string> {
+  const cors = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
+  };
   if (isByok) {
     return {
       'Cache-Control': 'private, no-store, max-age=0',
+      ...cors,
     };
   }
   return {
     'Cache-Control': `public, max-age=15, s-maxage=${sMaxAgeSec}, stale-while-revalidate=${staleWhileRevalidateSec}`,
     'Vercel-CDN-Cache-Control': `public, s-maxage=${sMaxAgeSec}, stale-while-revalidate=${staleWhileRevalidateSec}`,
+    ...cors,
   };
 }

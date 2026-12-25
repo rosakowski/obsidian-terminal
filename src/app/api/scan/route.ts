@@ -1,11 +1,16 @@
 import { NextResponse } from 'next/server';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
 import { getCachedScan } from '@/lib/scanner-service';
+import { apiErrorJson, PUBLIC_CORS_HEADERS } from '@/lib/site';
 import { parseCustomTickers } from '@/lib/universe';
 import type { SessionMode } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
+
+export function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: PUBLIC_CORS_HEADERS });
+}
 
 export async function GET(request: Request) {
   try {
@@ -38,10 +43,12 @@ export async function GET(request: Request) {
     });
   } catch (err) {
     console.error('[api/scan] GET error:', err);
-    return NextResponse.json(
-      { error: 'Scanner sweep failed. Please retry.' },
-      { status: 500 }
-    );
+    return apiErrorJson({
+      status: 500,
+      code: 'scan_failed',
+      title: 'Scanner Sweep Failed',
+      detail: 'Unable to complete the 30D 2H RSI(14) sweep right now. Retry shortly.',
+    });
   }
 }
 

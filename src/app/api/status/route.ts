@@ -2,9 +2,14 @@ import { NextResponse } from 'next/server';
 import { fetchAlpacaMarketStatus } from '@/lib/alpaca';
 import { getOrSetCache } from '@/lib/cache';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
+import { apiErrorJson, PUBLIC_CORS_HEADERS } from '@/lib/site';
 import { DEFAULT_SYMBOLS } from '@/lib/universe';
 
 export const dynamic = 'force-dynamic';
+
+export function OPTIONS() {
+  return new NextResponse(null, { status: 204, headers: PUBLIC_CORS_HEADERS });
+}
 
 export async function GET(request: Request) {
   try {
@@ -37,9 +42,11 @@ export async function GET(request: Request) {
     );
   } catch (err) {
     console.error('[api/status] error:', err);
-    return NextResponse.json(
-      { error: 'Failed to inspect market status' },
-      { status: 500 }
-    );
+    return apiErrorJson({
+      status: 500,
+      code: 'status_unavailable',
+      title: 'Market Status Unavailable',
+      detail: 'Failed to inspect NYSE market status right now.',
+    });
   }
 }

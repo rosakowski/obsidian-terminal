@@ -53,10 +53,25 @@ export async function GET(request: Request) {
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'public, max-age=15, s-maxage=120, stale-while-revalidate=60',
+        'Access-Control-Allow-Origin': '*',
       },
     });
   } catch (err) {
     console.error('[api/tickers] error:', err);
-    return new NextResponse('', { status: 500 });
+    return NextResponse.json(
+      {
+        status: 500,
+        code: 'tickers_unavailable',
+        title: 'Ticker List Unavailable',
+        detail: 'Unable to fetch matching RSI-30 ticker symbols right now.',
+      },
+      {
+        status: 500,
+        headers: {
+          'Content-Type': 'application/problem+json; charset=utf-8',
+          'Access-Control-Allow-Origin': '*',
+        },
+      }
+    );
   }
 }

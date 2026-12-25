@@ -34,15 +34,38 @@ import { WatchlistDrawer } from './WatchlistDrawer';
 
 const ObsidianChart = dynamic(
   () => import('./ObsidianChart').then((m) => m.ObsidianChart),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="flex h-full min-h-[540px] items-center justify-center rounded-lg border border-[#1b212d] bg-black font-mono text-xs text-[#6e7b91]">
-        Loading 30D 2H chart…
-      </div>
-    ),
-  }
+  { ssr: false }
 );
+
+export interface InitialChartSummary {
+  symbol: string;
+  name: string;
+  sector: string;
+  sessionMode: SessionMode;
+  marketStatusLabel: string;
+  latestPrice: number;
+  prevClose: number;
+  changePct: number;
+  latestRsi: number | null;
+  prevRsi: number | null;
+  vwap: number | null;
+  bbLower: number | null;
+  bbMiddle: number | null;
+  bbUpper: number | null;
+  donchianLower: number | null;
+  donchianUpper: number | null;
+  low30d: number | null;
+  high30d: number | null;
+  avgVolume: number;
+  lastBar: {
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  } | null;
+  cachedAt: string;
+}
 
 const DEFAULT_FILTERS: FilterState = {
   priceMin: 30,
@@ -90,14 +113,14 @@ function parseInitialFilters(sp: Record<string, string>): FilterState {
 
 interface ObsidianTerminalAppProps {
   initialScanData?: ScanResponse | null;
-  initialChartData?: ChartResponse | null;
+  initialChartSummary?: InitialChartSummary | null;
   initialSymbol?: string;
   initialParams?: Record<string, string>;
 }
 
 export function ObsidianTerminalApp({
   initialScanData = null,
-  initialChartData = null,
+  initialChartSummary = null,
   initialSymbol = '',
   initialParams = {},
 }: ObsidianTerminalAppProps) {
@@ -114,7 +137,7 @@ export function ObsidianTerminalApp({
   );
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
 
-  // Market data state (hydrated immediately from SSR when available!)
+  // Market data state (hydrated immediately from SSR compact preview, then full 56-row background sync)
   const [scanData, setScanData] = useState<ScanResponse | null>(initialScanData);
   const [liveRowsOverride, setLiveRowsOverride] = useState<ScanRow[] | null>(null);
   const [insiderSummaries, setInsiderSummaries] = useState<
@@ -123,15 +146,16 @@ export function ObsidianTerminalApp({
   const [isScanning, setIsScanning] = useState(!initialScanData);
   const [scanError, setScanError] = useState<string | null>(null);
 
-  const [chartData, setChartData] = useState<ChartResponse | null>(initialChartData);
+  const [chartData, setChartData] = useState<ChartResponse | null>(null);
   const [isLoadingChart, setIsLoadingChart] = useState(false);
 
-  const skippedInitialScanRef = useRef(Boolean(initialScanData));
-  const initialChartKeyRef = useRef(
-    initialChartData
-      ? `${initialChartData.symbol}:${initialChartData.sessionMode}`
-      : ''
+  const isCompleteSsrScan = Boolean(
+    initialScanData &&
+      initialScanData.rows.length >=
+        (initialScanData.deepScannedCount ?? initialScanData.rows.length) &&
+      initialScanData.rows.every((r) => r.sparkline.length > 0)
   );
+  const skippedInitialScanRef = useRef(isCompleteSsrScan);
 
   // Drawers & alerts
   const [researchSymbol, setResearchSymbol] = useState<string | null>(null);
@@ -573,14 +597,9 @@ export function ObsidianTerminalApp({
     }
   }, [activeRows, scanData, filters.priceMin, filters.priceMax, audioEnabled, notificationsEnabled, notify]);
 
-  // Load 30D 2H Interactive Chart for selected symbol (skip duplicate first fetch if SSR hydrated)
+  // Load 30D 2H Interactive Chart for selected symbol
   useEffect(() => {
     if (!selectedSymbol) return;
-    const key = `${selectedSymbol}:${filters.sessionMode}`;
-    if (initialChartKeyRef.current && initialChartKeyRef.current === key) {
-      initialChartKeyRef.current = '';
-      return;
-    }
     let cancelled = false;
     setIsLoadingChart(true);
 
@@ -820,15 +839,168 @@ export function ObsidianTerminalApp({
 
         {/* Right: Pure #000000 30D 2H Interactive Chart + RSI(14) Sub-Pane */}
         <div className="lg:col-span-7 xl:col-span-7 lg:h-[calc(100vh-235px)] lg:min-h-[560px]">
-          <ObsidianChart
-            chartData={chartData}
-            isLoading={isLoadingChart}
-            sessionMode={filters.sessionMode}
-            onChangeSessionMode={(mode) =>
-              setFilters((prev) => ({ ...prev, sessionMode: mode }))
-            }
-            onOpenResearch={(sym) => setResearchSymbol(sym)}
-          />
+          {chartData ? (
+            <ObsidianChart
+              chartData={chartData}
+              isLoading={isLoadingChart}
+              sessionMode={filters.sessionMode}
+              onChangeSessionMode={(mode) =>
+                setFilters((prev) => ({ ...prev, sessionMode: mode }))
+              }
+              onOpenResearch={(sym) => setResearchSymbol(sym)}
+            />
+          ) : initialChartSummary ? (
+            <section
+              aria-label={`${initialChartSummary.symbol} 30-day 2-hour technical snapshot`}
+              className="flex h-full min-h-[540px] flex-col justify-between rounded-lg border border-[#1b212d] bg-black p-5 font-mono text-xs text-[#dce4f0]"
+            >
+              <div>
+                <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#1b212d] pb-3">
+                  <div>
+                    <h1 className="text-lg font-bold text-white">
+                      {initialChartSummary.symbol} — {initialChartSummary.name}
+                    </h1>
+                    <p className="mt-0.5 text-[11px] text-[#7c8799]">
+                      {initialChartSummary.sector} · 30-Day 2-Hour 14-Period Wilder RSI(14) ·{' '}
+                      {initialChartSummary.sessionMode === 'ext'
+                        ? 'Extended Hours (4:00–20:00 ET)'
+                        : 'Regular Trading Hours (9:30–16:00 ET)'}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xl font-bold text-white tabular-nums">
+                      ${initialChartSummary.latestPrice.toFixed(2)}
+                    </div>
+                    <div
+                      className={`text-xs tabular-nums ${
+                        initialChartSummary.changePct >= 0
+                          ? 'text-[#00e676]'
+                          : 'text-[#ff3b5c]'
+                      }`}
+                    >
+                      {initialChartSummary.changePct >= 0 ? '+' : ''}
+                      {initialChartSummary.changePct.toFixed(2)}% vs prev close $
+                      {initialChartSummary.prevClose.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+                  <div className="rounded border border-[#19202e] bg-[#070a10] p-3">
+                    <div className="text-[10px] uppercase text-[#7c8799]">
+                      2H Wilder RSI(14)
+                    </div>
+                    <div className="mt-1 text-lg font-bold text-[#00d4ff] tabular-nums">
+                      {initialChartSummary.latestRsi !== null
+                        ? initialChartSummary.latestRsi.toFixed(2)
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-[#7c8799]">
+                      Previous 2H bar:{' '}
+                      {initialChartSummary.prevRsi !== null
+                        ? initialChartSummary.prevRsi.toFixed(2)
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[#19202e] bg-[#070a10] p-3">
+                    <div className="text-[10px] uppercase text-[#7c8799]">
+                      Session VWAP
+                    </div>
+                    <div className="mt-1 text-lg font-bold text-white tabular-nums">
+                      {initialChartSummary.vwap !== null
+                        ? `$${initialChartSummary.vwap.toFixed(2)}`
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-[#7c8799]">
+                      20D Avg Vol: {initialChartSummary.avgVolume.toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="rounded border border-[#19202e] bg-[#070a10] p-3">
+                    <div className="text-[10px] uppercase text-[#7c8799]">
+                      30-Day 2H Range
+                    </div>
+                    <div className="mt-1 text-sm font-bold text-white tabular-nums">
+                      {initialChartSummary.low30d !== null &&
+                      initialChartSummary.high30d !== null
+                        ? `$${initialChartSummary.low30d.toFixed(2)} – $${initialChartSummary.high30d.toFixed(2)}`
+                        : '—'}
+                    </div>
+                    <div className="text-[11px] text-[#7c8799]">
+                      {initialChartSummary.marketStatusLabel}
+                    </div>
+                  </div>
+                </div>
+
+                <ul className="mt-4 space-y-1.5 text-xs text-[#b9c4d6]">
+                  {initialChartSummary.lastBar ? (
+                    <li>
+                      Latest 2H Candle OHLCV: Open $
+                      {initialChartSummary.lastBar.open.toFixed(2)}, High $
+                      {initialChartSummary.lastBar.high.toFixed(2)}, Low $
+                      {initialChartSummary.lastBar.low.toFixed(2)}, Close $
+                      {initialChartSummary.lastBar.close.toFixed(2)}, Volume{' '}
+                      {initialChartSummary.lastBar.volume.toLocaleString()}
+                    </li>
+                  ) : null}
+                  {initialChartSummary.bbLower !== null &&
+                  initialChartSummary.bbMiddle !== null &&
+                  initialChartSummary.bbUpper !== null ? (
+                    <li>
+                      Bollinger Bands (20, 2): Lower $
+                      {initialChartSummary.bbLower.toFixed(2)} · Middle $
+                      {initialChartSummary.bbMiddle.toFixed(2)} · Upper $
+                      {initialChartSummary.bbUpper.toFixed(2)}
+                    </li>
+                  ) : null}
+                  {initialChartSummary.donchianLower !== null &&
+                  initialChartSummary.donchianUpper !== null ? (
+                    <li>
+                      Donchian Channels (20): Lower $
+                      {initialChartSummary.donchianLower.toFixed(2)} · Upper $
+                      {initialChartSummary.donchianUpper.toFixed(2)}
+                    </li>
+                  ) : null}
+                  <li>
+                    Indicator Definition: 14-period Wilder smoothed RSI(14)
+                    evaluated on 30-day 2-hour candlesticks, scanning liquid
+                    $30–$200 US equities touching or crossing the 30 oversold line.
+                  </li>
+                  <li>Data Updated: {initialChartSummary.cachedAt}</li>
+                </ul>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#19202e] pt-3 text-[11px] text-[#7c8799]">
+                <span>
+                  Direct pages:{' '}
+                  <a
+                    href={`/ticker/${initialChartSummary.symbol}`}
+                    className="text-[#00d4ff] hover:underline"
+                  >
+                    /ticker/{initialChartSummary.symbol}
+                  </a>{' '}
+                  ·{' '}
+                  <a href="/signals" className="text-[#00d4ff] hover:underline">
+                    /signals
+                  </a>{' '}
+                  ·{' '}
+                  <a href="/docs" className="text-[#00d4ff] hover:underline">
+                    Agent API &amp; MCP Docs
+                  </a>
+                </span>
+                <span>Interactive candlestick canvas ready in browser</span>
+              </div>
+            </section>
+          ) : (
+            <ObsidianChart
+              chartData={null}
+              isLoading={isLoadingChart}
+              sessionMode={filters.sessionMode}
+              onChangeSessionMode={(mode) =>
+                setFilters((prev) => ({ ...prev, sessionMode: mode }))
+              }
+              onOpenResearch={(sym) => setResearchSymbol(sym)}
+            />
+          )}
         </div>
       </main>
 
