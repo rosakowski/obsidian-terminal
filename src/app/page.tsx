@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { cache, Suspense } from 'react';
+import { cache } from 'react';
 import { ObsidianTerminalApp } from '@/components/ObsidianTerminalApp';
 import { getPresetById } from '@/lib/presets';
 import { getCachedChart, getCachedScan } from '@/lib/scanner-service';
@@ -138,6 +138,12 @@ export default async function HomePage({ searchParams }: PageProps) {
       ? Math.min(...initialChart.bars.map((b) => b.low))
       : null;
 
+  const initialParams: Record<string, string> = {};
+  for (const [k, v] of Object.entries(sp)) {
+    const val = firstParam(v);
+    if (val) initialParams[k] = val;
+  }
+
   return (
     <>
       {/* Semantic server-rendered snapshot for screen readers, link unfurlers, and AI web readers */}
@@ -178,19 +184,12 @@ export default async function HomePage({ searchParams }: PageProps) {
         </section>
       ) : null}
 
-      <Suspense
-        fallback={
-          <div className="flex min-h-screen items-center justify-center bg-[#040507] font-mono text-xs text-[#00d4ff]">
-            Loading Obsidian Terminal…
-          </div>
-        }
-      >
-        <ObsidianTerminalApp
-          initialScanData={initialScan}
-          initialChartData={initialChart}
-          initialSymbol={activeSymbol}
-        />
-      </Suspense>
+      <ObsidianTerminalApp
+        initialScanData={initialScan}
+        initialChartData={initialChart}
+        initialSymbol={activeSymbol}
+        initialParams={initialParams}
+      />
     </>
   );
 }

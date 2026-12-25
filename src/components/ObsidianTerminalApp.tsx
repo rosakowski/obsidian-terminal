@@ -1,7 +1,6 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   playAlertChime,
@@ -56,14 +55,14 @@ const DEFAULT_FILTERS: FilterState = {
   searchQuery: '',
 };
 
-function parseInitialFilters(sp: URLSearchParams): FilterState {
+function parseInitialFilters(sp: Record<string, string>): FilterState {
   const num = (key: string, fallback: number) => {
-    const raw = sp.get(key);
-    if (raw === null || raw === '') return fallback;
+    const raw = sp[key];
+    if (raw === undefined || raw === '') return fallback;
     const n = Number(raw);
     return Number.isFinite(n) ? n : fallback;
   };
-  const rawMode = sp.get('mode');
+  const rawMode = sp.mode;
   const rsiMode: RsiFilterMode =
     rawMode === 'oversold_radar' ||
     rawMode === 'touching' ||
@@ -73,8 +72,7 @@ function parseInitialFilters(sp: URLSearchParams): FilterState {
       ? rawMode
       : DEFAULT_FILTERS.rsiMode;
 
-  const sessionMode: SessionMode =
-    sp.get('session') === 'ext' ? 'ext' : 'rth';
+  const sessionMode: SessionMode = sp.session === 'ext' ? 'ext' : 'rth';
 
   return {
     priceMin: Math.max(0, num('minP', DEFAULT_FILTERS.priceMin)),
@@ -84,7 +82,7 @@ function parseInitialFilters(sp: URLSearchParams): FilterState {
     rsiMax: Math.max(0, Math.min(100, num('rMax', DEFAULT_FILTERS.rsiMax))),
     minVolume: Math.max(0, num('minVol', DEFAULT_FILTERS.minVolume)),
     sessionMode,
-    hideEarningsRisk: sp.get('hideEr') === '1',
+    hideEarningsRisk: sp.hideEr === '1',
     searchQuery: '',
   };
 }
@@ -93,25 +91,25 @@ interface ObsidianTerminalAppProps {
   initialScanData?: ScanResponse | null;
   initialChartData?: ChartResponse | null;
   initialSymbol?: string;
+  initialParams?: Record<string, string>;
 }
 
 export function ObsidianTerminalApp({
   initialScanData = null,
   initialChartData = null,
   initialSymbol = '',
+  initialParams = {},
 }: ObsidianTerminalAppProps) {
-  const searchParams = useSearchParams();
-
   const [filters, setFilters] = useState<FilterState>(() =>
-    parseInitialFilters(searchParams)
+    parseInitialFilters(initialParams)
   );
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
-    () => searchParams.get('sym')?.trim().toUpperCase() || initialSymbol
+    () => initialParams.sym?.trim().toUpperCase() || initialSymbol
   );
 
   // Watchlist preset & custom chip selection state
   const [activePresetId, setActivePresetId] = useState<string>(
-    () => getPresetById(searchParams.get('preset')).id
+    () => getPresetById(initialParams.preset).id
   );
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
 
