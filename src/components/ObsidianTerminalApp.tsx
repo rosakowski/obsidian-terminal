@@ -84,14 +84,24 @@ function parseInitialFilters(sp: URLSearchParams): FilterState {
   };
 }
 
-export function ObsidianTerminalApp() {
+interface ObsidianTerminalAppProps {
+  initialScanData?: ScanResponse | null;
+  initialChartData?: ChartResponse | null;
+  initialSymbol?: string;
+}
+
+export function ObsidianTerminalApp({
+  initialScanData = null,
+  initialChartData = null,
+  initialSymbol = '',
+}: ObsidianTerminalAppProps) {
   const searchParams = useSearchParams();
 
   const [filters, setFilters] = useState<FilterState>(() =>
     parseInitialFilters(searchParams)
   );
   const [selectedSymbol, setSelectedSymbol] = useState<string>(
-    () => searchParams.get('sym')?.trim().toUpperCase() || ''
+    () => searchParams.get('sym')?.trim().toUpperCase() || initialSymbol
   );
 
   // Watchlist preset & custom chip selection state
@@ -100,14 +110,21 @@ export function ObsidianTerminalApp() {
   );
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
 
-  // Market data state
-  const [scanData, setScanData] = useState<ScanResponse | null>(null);
+  // Market data state (hydrated immediately from SSR when available!)
+  const [scanData, setScanData] = useState<ScanResponse | null>(initialScanData);
   const [liveRowsOverride, setLiveRowsOverride] = useState<ScanRow[] | null>(null);
-  const [isScanning, setIsScanning] = useState(true);
+  const [isScanning, setIsScanning] = useState(!initialScanData);
   const [scanError, setScanError] = useState<string | null>(null);
 
-  const [chartData, setChartData] = useState<ChartResponse | null>(null);
+  const [chartData, setChartData] = useState<ChartResponse | null>(initialChartData);
   const [isLoadingChart, setIsLoadingChart] = useState(false);
+
+  const skippedInitialScanRef = useRef(Boolean(initialScanData));
+  const initialChartKeyRef = useRef(
+    initialChartData
+      ? `${initialChartData.symbol}:${initialChartData.sessionMode}`
+      : ''
+  );
 
   // Drawers & alerts
   const [researchSymbol, setResearchSymbol] = useState<string | null>(null);
@@ -224,8 +241,12 @@ export function ObsidianTerminalApp() {
     [targetSymbols, filters.sessionMode]
   );
 
-  // Trigger initial scan & re-scan whenever watchlist or session mode changes
+  // Trigger scan whenever watchlist or session mode changes (skip duplicate first fetch if SSR hydrated)
   useEffect(() => {
+    if (skippedInitialScanRef.current) {
+      skippedInitialScanRef.current = false;
+      return;
+    }
     fetchScan(false);
   }, [fetchScan]);
 
@@ -489,9 +510,14 @@ export function ObsidianTerminalApp() {
     }
   }, [activeRows, scanData, filters.priceMin, filters.priceMax, audioEnabled, notificationsEnabled, notify]);
 
-  // Load 30D 2H Interactive Chart for selected symbol
+  // Load 30D 2H Interactive Chart for selected symbol (skip duplicate first fetch if SSR hydrated)
   useEffect(() => {
     if (!selectedSymbol) return;
+    const key = `${selectedSymbol}:${filters.sessionMode}`;
+    if (initialChartKeyRef.current && initialChartKeyRef.current === key) {
+      initialChartKeyRef.current = '';
+      return;
+    }
     let cancelled = false;
     setIsLoadingChart(true);
 

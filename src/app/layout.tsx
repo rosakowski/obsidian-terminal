@@ -15,13 +15,13 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Obsidian Terminal — 30D 2H Wilder RSI-30 Stock Scanner',
+  title: 'Obsidian Terminal — 30-Day 2-Hour Wilder RSI(14) Oversold Scanner',
   description:
-    'Institutional-grade dark-mode US equities scanner tracking liquid $30–$200 stocks touching or crossing Wilder RSI(14) = 30 on a 30-day 2-hour chart.',
+    'Live US equities scanner tracking liquid $30–$200 stocks near the 30 oversold level on 14-period Wilder RSI(14) using a 30-day 2-hour chart.',
   openGraph: {
-    title: 'Obsidian Terminal — 30D 2H RSI-30 Scanner',
+    title: 'Obsidian Terminal — 30D 2H Wilder RSI(14) Oversold Scanner',
     description:
-      'Live US equities scanner for $30–$200 stocks near Wilder RSI(14) = 30 with pure-black interactive 30D 2H charts, earnings guardrails, and SEC Form 4 insider activity.',
+      'Live US equities scanner for $30–$200 stocks touching or crossing the 30 level on 14-period Wilder RSI(14) with 30-day 2-hour charts, earnings warnings, and insider filings.',
     type: 'website',
   },
 };

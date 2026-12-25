@@ -1,29 +1,7 @@
 import { NextResponse } from 'next/server';
-import {
-  extractSnapshotLiveQuote,
-  fetchAlpacaMarketStatus,
-  fetchIexSnapshots,
-  fetchSipHourlyBarsComplete,
-} from '@/lib/alpaca';
-import {
-  getPreviousDayClose,
-  resampleToTwoHourBars,
-  stitchLiveQuoteIntoBars,
-} from '@/lib/bars';
-import { getOrSetCache } from '@/lib/cache';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
-import { buildDemoChartResponse } from '@/lib/demo-data';
-import { fetchFinnhubQuote } from '@/lib/finnhub';
-import {
-  computeAvgDailyVolume,
-  computeBollingerBands,
-  computeDonchianChannels,
-  computeSessionVwap,
-  computeWilderRsiSeries,
-  round2,
-} from '@/lib/indicators';
-import { getSymbolMeta } from '@/lib/universe';
-import type { ChartResponse, SessionMode } from '@/lib/types';
+import { getCachedChart } from '@/lib/scanner-service';
+import type { SessionMode } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,145 +22,12 @@ export async function GET(
     const url = new URL(request.url);
     const sessionMode: SessionMode =
       url.searchParams.get('session') === 'ext' ? 'ext' : 'rth';
-
     const creds = resolveCredentials(request);
 
-    if (!creds.hasAlpaca || !creds.alpacaKeyId || !creds.alpacaSecretKey) {
-      return NextResponse.json(buildDemoChartResponse(symbol, sessionMode), {
-        headers: { 'Cache-Control': 'private, no-store' },
-      });
-    }
+    const data = await getCachedChart({ symbol, sessionMode, creds });
 
-    const alpacaAuth = {
-      keyId: creds.alpacaKeyId,
-      secretKey: creds.alpacaSecretKey,
-    };
-
-    const cached = await getOrSetCache<ChartResponse>(
-      `chart:v4:${symbol}:${sessionMode}`,
-      30,
-      ['chart', `chart:${symbol}`],
-      async () => {
-        const [clockRes, sipRes, snaps] = await Promise.all([
-          getOrSetCache(
-            'alpaca:clock',
-            45,
-            ['clock'],
-            () => fetchAlpacaMarketStatus(alpacaAuth),
-            creds.isByok
-          ),
-          fetchSipHourlyBarsComplete([symbol], alpacaAuth, {
-            lookbackDays: 35,
-            concurrency: 1,
-          }),
-          fetchIexSnapshots([symbol], alpacaAuth),
-        ]);
-
-        const meta = getSymbolMeta(symbol);
-        const rawBars = sipRes.barsBySymbol[symbol] ?? [];
-        let fullBars = resampleToTwoHourBars(rawBars, sessionMode, '1Hour');
-
-        if (fullBars.length === 0) {
-          return buildDemoChartResponse(symbol, sessionMode);
-        }
-
-        const iex = extractSnapshotLiveQuote(snaps[symbol]);
-        // Only fall back to Finnhub /quote if Alpaca IEX snapshot lacked a trade,
-        // preserving Finnhub's 60 req/min budget for Earnings & SEC Form 4 Research.
-        const finnhubQuote =
-          (!iex.price || !iex.timestampSec) && creds.finnhubKey
-            ? await fetchFinnhubQuote(symbol, creds.finnhubKey)
-            : null;
-        let liveStitched = false;
-
-        if (iex.price && iex.timestampSec) {
-          const st = stitchLiveQuoteIntoBars(
-            fullBars,
-            iex.price,
-            iex.timestampSec,
-            sessionMode,
-            {
-              high: iex.high,
-              low: iex.low,
-              open: iex.open,
-              volume: iex.volume,
-            }
-          );
-          fullBars = st.bars;
-          liveStitched = st.stitched;
-        } else if (finnhubQuote && finnhubQuote.price > 0) {
-          const st = stitchLiveQuoteIntoBars(
-            fullBars,
-            finnhubQuote.price,
-            finnhubQuote.timestampSec,
-            sessionMode,
-            {
-              high: finnhubQuote.price,
-              low: finnhubQuote.price,
-            }
-          );
-          fullBars = st.bars;
-          liveStitched = st.stitched;
-        }
-
-        // Compute exact Wilder's RSI(14) & overlays on full 48D warmup, then slice to 30D
-        const fullRsi = computeWilderRsiSeries(fullBars, 14);
-        const bb = computeBollingerBands(fullBars, 20, 2);
-        const donchian = computeDonchianChannels(fullBars, 20);
-        const vwap = computeSessionVwap(fullBars);
-
-        const lastBarTime = fullBars[fullBars.length - 1].time;
-        const cutoffSec = lastBarTime - 30 * 86400;
-        const bars = fullBars.filter((b) => b.time >= cutoffSec);
-        const firstTime = bars[0]?.time ?? 0;
-
-        const rsi = fullBars
-          .map((b, i) => ({ time: b.time, value: fullRsi[i] }))
-          .filter(
-            (p): p is { time: number; value: number } =>
-              p.value !== null && p.time >= firstTime
-          );
-
-        const lastBar = bars[bars.length - 1];
-        const prevClose =
-          finnhubQuote?.prevClose ?? iex.prevClose ?? getPreviousDayClose(fullBars);
-        const changePct =
-          prevClose > 0 && lastBar
-            ? round2(((lastBar.close - prevClose) / prevClose) * 100)
-            : 0;
-
-        return {
-          symbol,
-          name: meta.name,
-          sector: meta.sector,
-          sessionMode,
-          dataMode: creds.dataMode,
-          marketStatus: clockRes.data,
-          bars,
-          rsi,
-          bbUpper: bb.upper.filter((p) => p.time >= firstTime),
-          bbMiddle: bb.middle.filter((p) => p.time >= firstTime),
-          bbLower: bb.lower.filter((p) => p.time >= firstTime),
-          donchianUpper: donchian.upper.filter((p) => p.time >= firstTime),
-          donchianMiddle: donchian.middle.filter((p) => p.time >= firstTime),
-          donchianLower: donchian.lower.filter((p) => p.time >= firstTime),
-          vwap: vwap.filter((p) => p.time >= firstTime),
-          latestPrice: round2(lastBar?.close ?? 0),
-          prevClose: round2(prevClose),
-          changePct,
-          latestRsi: rsi[rsi.length - 1]?.value ?? null,
-          prevRsi: rsi[rsi.length - 2]?.value ?? null,
-          avgVolume: computeAvgDailyVolume(fullBars),
-          liveStitched,
-          sipCutoffIso: sipRes.sipCutoffIso,
-          cachedAt: new Date().toISOString(),
-        };
-      },
-      creds.isByok
-    );
-
-    return NextResponse.json(cached.data, {
-      headers: buildCacheHeaders(creds.isByok, 30, 30),
+    return NextResponse.json(data, {
+      headers: buildCacheHeaders(creds.isByok || !creds.hasAlpaca, 25, 25),
     });
   } catch (err) {
     console.error('[api/chart] error:', err);
