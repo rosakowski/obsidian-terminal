@@ -1,6 +1,7 @@
 'use client';
 
 import { AlertTriangle, Search } from 'lucide-react';
+import { WATCHLIST_PRESETS, type WatchlistPreset } from '@/lib/presets';
 import type { RsiFilterMode, SessionMode } from '@/lib/types';
 
 export interface FilterState {
@@ -17,30 +18,36 @@ export interface FilterState {
 
 interface FilterBarProps {
   filters: FilterState;
+  activePresetId: string;
+  hasCustomSymbols: boolean;
   onChange: (patch: Partial<FilterState>) => void;
+  onSelectPreset: (preset: WatchlistPreset) => void;
   onJumpToTicker: (symbol: string) => void;
   onResetDefaults: () => void;
 }
 
 const RSI_MODES: Array<{ id: RsiFilterMode; label: string; short: string }> = [
-  { id: 'oversold_radar', label: 'Closest to 30 (All)', short: 'Closest 30' },
+  { id: 'oversold_radar', label: 'Closest to 30', short: 'Closest 30' },
   { id: 'touching', label: 'Touching 30 (28–32)', short: 'Touch 30' },
   { id: 'crossed_below', label: 'Crossed ↓30', short: 'Cross ↓30' },
   { id: 'crossed_above', label: 'Crossed ↑30', short: 'Cross ↑30' },
-  { id: 'all_on_deck', label: 'On-Deck (< 38)', short: '< 38' },
+  { id: 'all_on_deck', label: 'Near 30 (< 38)', short: '< 38' },
 ];
 
 const VOL_OPTIONS = [
-  { value: 0, label: 'Any Vol' },
-  { value: 500_000, label: '≥ 500K' },
-  { value: 1_000_000, label: '≥ 1M' },
-  { value: 2_000_000, label: '≥ 2M' },
-  { value: 5_000_000, label: '≥ 5M' },
+  { value: 0, label: 'Volume: Any' },
+  { value: 500_000, label: 'Vol ≥ 500K' },
+  { value: 1_000_000, label: 'Vol ≥ 1M' },
+  { value: 2_000_000, label: 'Vol ≥ 2M' },
+  { value: 5_000_000, label: 'Vol ≥ 5M' },
 ];
 
 export function FilterBar({
   filters,
+  activePresetId,
+  hasCustomSymbols,
   onChange,
+  onSelectPreset,
   onJumpToTicker,
   onResetDefaults,
 }: FilterBarProps) {
@@ -49,7 +56,29 @@ export function FilterBar({
       aria-label="Scanner filters"
       className="border-b border-[#1b212d] bg-[#0a0d13]"
     >
-      <div className="mx-auto flex max-w-[1920px] flex-wrap items-center gap-2.5 px-3 py-2 sm:px-4">
+      <div className="mx-auto flex max-w-[1920px] flex-wrap items-center gap-2 px-3 py-2 sm:px-4">
+        {/* Quick Watchlist Preset Selector */}
+        <select
+          aria-label="Quick watchlist preset"
+          value={hasCustomSymbols ? 'custom' : activePresetId}
+          onChange={(e) => {
+            const found = WATCHLIST_PRESETS.find((p) => p.id === e.target.value);
+            if (found) onSelectPreset(found);
+          }}
+          className="rounded border border-[#1f2634] bg-[#06080c] px-2 py-1.5 font-mono text-[11px] font-medium text-[#e2e8f0] outline-none transition focus:border-[#00d4ff]/50"
+        >
+          {WATCHLIST_PRESETS.map((p) => (
+            <option key={p.id} value={p.id} className="bg-[#0a0d13]">
+              {p.shortName}
+            </option>
+          ))}
+          {hasCustomSymbols ? (
+            <option value="custom" className="bg-[#0a0d13]">
+              Custom List
+            </option>
+          ) : null}
+        </select>
+
         {/* Price Filter */}
         <div className="flex items-center gap-1.5 rounded border border-[#1f2634] bg-[#06080c] px-2 py-1">
           <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[#7a869a]">
@@ -84,7 +113,7 @@ export function FilterBar({
           />
         </div>
 
-        {/* RSI Mode Segmented Control */}
+        {/* RSI Mode Segmented Control — defaults to Closest to 30 */}
         <div
           role="group"
           aria-label="RSI filter mode"
@@ -158,42 +187,43 @@ export function FilterBar({
           ))}
         </select>
 
-        {/* RTH vs Extended Hours Candle Toggle */}
+        {/* Regular Hours vs Extended Hours Toggle */}
         <div
           role="group"
-          aria-label="Session candle boundaries"
+          aria-label="Trading hours"
           className="flex items-center rounded border border-[#1f2634] bg-[#06080c] p-0.5"
         >
           <button
             type="button"
             onClick={() => onChange({ sessionMode: 'rth' })}
-            title="Regular Trading Hours (9:30–16:00 ET) 2-hour candle boundaries"
+            title="Regular market hours (9:30 AM – 4:00 PM ET)"
             className={`rounded px-2 py-1 font-mono text-[11px] font-semibold transition ${
               filters.sessionMode === 'rth'
                 ? 'bg-[#1a2232] text-white'
                 : 'text-[#7c8799] hover:text-white'
             }`}
           >
-            RTH
+            Regular
           </button>
           <button
             type="button"
             onClick={() => onChange({ sessionMode: 'ext' })}
-            title="Extended Hours (4:00–20:00 ET) 2-hour candle boundaries"
+            title="Include pre-market & after-hours (4:00 AM – 8:00 PM ET)"
             className={`rounded px-2 py-1 font-mono text-[11px] font-semibold transition ${
               filters.sessionMode === 'ext'
                 ? 'bg-[#1a2232] text-[#ffb300]'
                 : 'text-[#7c8799] hover:text-white'
             }`}
           >
-            EXT
+            Extended
           </button>
         </div>
 
-        {/* Hide ER < 7d toggle */}
+        {/* Skip Earnings < 7d toggle */}
         <button
           type="button"
           onClick={() => onChange({ hideEarningsRisk: !filters.hideEarningsRisk })}
+          title="Hide stocks reporting earnings within the next 7 days"
           className={`inline-flex items-center gap-1.5 rounded border px-2 py-1.5 font-mono text-[11px] transition ${
             filters.hideEarningsRisk
               ? 'border-[#ffb300]/55 bg-[#ffb300]/15 text-[#ffb300]'
@@ -201,7 +231,7 @@ export function FilterBar({
           }`}
         >
           <AlertTriangle className="h-3 w-3" />
-          <span>Hide ER&lt;7d</span>
+          <span>Skip Earnings</span>
         </button>
 
         {/* Search / Direct Ticker Jump */}
@@ -218,7 +248,7 @@ export function FilterBar({
           <Search className="h-3.5 w-3.5 text-[#677489]" />
           <input
             type="text"
-            placeholder="Filter or chart symbol…"
+            placeholder="Find or chart ticker…"
             aria-label="Filter table or jump to ticker"
             value={filters.searchQuery}
             onChange={(e) => onChange({ searchQuery: e.target.value })}

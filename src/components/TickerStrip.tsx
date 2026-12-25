@@ -23,7 +23,7 @@ export function TickerStrip({
 
   const handleCopy = async (mode: 'comma' | 'newline') => {
     if (symbols.length === 0) {
-      onNotify('No matching tickers to copy under current filters.');
+      onNotify('No tickers shown to copy.');
       return;
     }
     const text = mode === 'comma' ? symbols.join(', ') : symbols.join('\n');
@@ -31,9 +31,9 @@ export function TickerStrip({
       await navigator.clipboard.writeText(text);
       setCopiedMode(mode);
       onNotify(
-        `Copied ${symbols.length} ticker${symbols.length === 1 ? '' : 's'} (${
-          mode === 'comma' ? 'comma-separated' : 'newline for thinkorswim'
-        })`
+        mode === 'comma'
+          ? `Copied ${symbols.length} ticker${symbols.length === 1 ? '' : 's'} (comma-separated)`
+          : `Copied ${symbols.length} ticker${symbols.length === 1 ? '' : 's'} (one per line for brokerage watchlists)`
       );
       setTimeout(() => setCopiedMode(null), 1800);
     } catch {
@@ -43,7 +43,7 @@ export function TickerStrip({
 
   const handleExportCsv = () => {
     if (matchingRows.length === 0) {
-      onNotify('No matching rows to export.');
+      onNotify('No tickers shown to export.');
       return;
     }
     const headers = [
@@ -57,7 +57,7 @@ export function TickerStrip({
       'Signal',
       'AvgDailyVolume',
       'EarningsDate',
-      'ER_Within_7d',
+      'EarningsWithin7d',
     ];
     const lines = [
       headers.join(','),
@@ -85,7 +85,7 @@ export function TickerStrip({
     a.download = `obsidian-rsi30-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    onNotify(`Exported ${matchingRows.length} rows to CSV.`);
+    onNotify(`Downloaded ${matchingRows.length} tickers as CSV.`);
   };
 
   return (
@@ -99,7 +99,7 @@ export function TickerStrip({
             <span className="font-semibold text-[#00d4ff] tabular-nums">
               {symbols.length}
             </span>
-            <span className="text-[#8a95a8] uppercase tracking-wider">
+            <span className="uppercase tracking-wider text-[#8a95a8]">
               Targets
             </span>
           </div>
@@ -107,7 +107,7 @@ export function TickerStrip({
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
             {matchingRows.length === 0 ? (
               <span className="font-mono text-xs text-[#647084]">
-                No tickers in this narrow RSI band — switch to Closest to 30.
+                No tickers in this narrow band — switch to Closest to 30.
               </span>
             ) : (
               matchingRows.slice(0, 40).map((row) => {
@@ -131,7 +131,7 @@ export function TickerStrip({
                     }`}
                   >
                     <span className="font-semibold">{row.symbol}</span>
-                    <span className={`tabular-nums text-[10px] ${rsiColor}`}>
+                    <span className={`text-[10px] tabular-nums ${rsiColor}`}>
                       {row.rsi.toFixed(1)}
                     </span>
                     {row.erWithin7d ? (
@@ -152,11 +152,12 @@ export function TickerStrip({
           </div>
         </div>
 
-        {/* One-Click Copy & Export Actions */}
+        {/* Plain-English One-Click Copy & Download Actions */}
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => handleCopy('comma')}
+            title="Copy matching symbols separated by commas (e.g. TLT, LEN, TGT)"
             className="inline-flex items-center gap-1.5 rounded border border-[#00d4ff]/40 bg-[#00d4ff]/10 px-2.5 py-1 font-mono text-[11px] font-semibold text-[#00d4ff] transition hover:bg-[#00d4ff]/20"
           >
             {copiedMode === 'comma' ? (
@@ -164,13 +165,13 @@ export function TickerStrip({
             ) : (
               <Copy className="h-3.5 w-3.5" />
             )}
-            <span>Copy Comma</span>
+            <span>Copy Tickers</span>
           </button>
 
           <button
             type="button"
             onClick={() => handleCopy('newline')}
-            title="Copy newline-separated ticker list for pasting directly into thinkorswim watchlists"
+            title="Copy one symbol per line — ready to paste into TradingView, thinkorswim, or Excel watchlists"
             className="inline-flex items-center gap-1.5 rounded border border-[#263042] bg-[#0f131c] px-2.5 py-1 font-mono text-[11px] font-medium text-[#d6dfec] transition hover:border-[#3b4a66] hover:text-white"
           >
             {copiedMode === 'newline' ? (
@@ -178,16 +179,17 @@ export function TickerStrip({
             ) : (
               <List className="h-3.5 w-3.5 text-[#9ca7ba]" />
             )}
-            <span>Copy ToS List</span>
+            <span>Copy Column</span>
           </button>
 
           <button
             type="button"
             onClick={handleExportCsv}
+            title="Download full table with prices, RSI(14), volume, and earnings dates as CSV"
             className="inline-flex items-center gap-1.5 rounded border border-[#263042] bg-[#0f131c] px-2.5 py-1 font-mono text-[11px] font-medium text-[#d6dfec] transition hover:border-[#3b4a66] hover:text-white"
           >
             <Download className="h-3.5 w-3.5 text-[#9ca7ba]" />
-            <span>CSV</span>
+            <span>Export CSV</span>
           </button>
         </div>
       </div>

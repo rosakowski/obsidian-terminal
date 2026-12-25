@@ -9,8 +9,8 @@ import {
   sendDesktopAlert,
 } from '@/lib/alerts';
 import { classifyRsiSignal, computeWilderRsiSeries, round2 } from '@/lib/indicators';
+import { getPresetById, WATCHLIST_PRESETS, type WatchlistPreset } from '@/lib/presets';
 import type {
-  ByokCredentials,
   ChartResponse,
   QuotesResponse,
   ResearchResponse,
@@ -23,9 +23,9 @@ import { FilterBar, type FilterState } from './FilterBar';
 import { FooterDisclaimer } from './FooterDisclaimer';
 import { ResearchDrawer } from './ResearchDrawer';
 import { ScannerTable } from './ScannerTable';
-import { SettingsDrawer } from './SettingsDrawer';
 import { TerminalHeader } from './TerminalHeader';
 import { TickerStrip } from './TickerStrip';
+import { WatchlistDrawer } from './WatchlistDrawer';
 
 const ObsidianChart = dynamic(
   () => import('./ObsidianChart').then((m) => m.ObsidianChart),
@@ -33,13 +33,11 @@ const ObsidianChart = dynamic(
     ssr: false,
     loading: () => (
       <div className="flex h-full min-h-[540px] items-center justify-center rounded-lg border border-[#1b212d] bg-black font-mono text-xs text-[#6e7b91]">
-        Initializing pure-black 30D 2H chart engine…
+        Loading 30D 2H chart…
       </div>
     ),
   }
 );
-
-const BYOK_STORAGE_KEY = 'obsidian_byok_v1';
 
 const DEFAULT_FILTERS: FilterState = {
   priceMin: 30,
@@ -86,18 +84,6 @@ function parseInitialFilters(sp: URLSearchParams): FilterState {
   };
 }
 
-function buildByokHeaders(byok: ByokCredentials): Record<string, string> {
-  const headers: Record<string, string> = {};
-  if (byok.alpacaKeyId && byok.alpacaSecretKey) {
-    headers['x-byok-alpaca-key'] = byok.alpacaKeyId;
-    headers['x-byok-alpaca-secret'] = byok.alpacaSecretKey;
-  }
-  if (byok.finnhubKey) {
-    headers['x-byok-finnhub-key'] = byok.finnhubKey;
-  }
-  return headers;
-}
-
 export function ObsidianTerminalApp() {
   const searchParams = useSearchParams();
 
@@ -108,9 +94,10 @@ export function ObsidianTerminalApp() {
     () => searchParams.get('sym')?.trim().toUpperCase() || ''
   );
 
-  // BYOK & custom universe state
-  const [byok, setByok] = useState<ByokCredentials>({});
-  const [byokLoaded, setByokLoaded] = useState(false);
+  // Watchlist preset & custom chip selection state
+  const [activePresetId, setActivePresetId] = useState<string>(
+    () => getPresetById(searchParams.get('preset')).id
+  );
   const [customSymbols, setCustomSymbols] = useState<string[]>([]);
 
   // Market data state
@@ -126,7 +113,7 @@ export function ObsidianTerminalApp() {
   const [researchSymbol, setResearchSymbol] = useState<string | null>(null);
   const [researchData, setResearchData] = useState<ResearchResponse | null>(null);
   const [isLoadingResearch, setIsLoadingResearch] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [watchlistOpen, setWatchlistOpen] = useState(false);
 
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
@@ -142,25 +129,28 @@ export function ObsidianTerminalApp() {
     toastTimerRef.current = setTimeout(() => setToast(null), 3200);
   }, []);
 
-  // Hydrate optional BYOK keys strictly from browser localStorage
-  useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(BYOK_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as ByokCredentials;
-        setByok(parsed || {});
-      }
-    } catch {
-      // Ignore storage restrictions
-    } finally {
-      setByokLoaded(true);
-    }
-  }, []);
+  const activePreset = useMemo(
+    () => getPresetById(activePresetId),
+    [activePresetId]
+  );
 
-  // Sync active filters & selected ticker to URL query parameters (Shareable Filter URLs)
+  const targetSymbols = useMemo(() => {
+    if (customSymbols.length > 0) return customSymbols;
+    return activePreset.symbols; // empty = default full S&P 500 + Nasdaq-100 universe
+  }, [customSymbols, activePreset]);
+
+  const activeWatchlistLabel =
+    customSymbols.length > 0
+      ? `Custom (${customSymbols.length})`
+      : activePreset.shortName;
+
+  // Sync active filters, preset & selected ticker to URL query parameters
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams();
+    if (activePresetId !== 'all' && customSymbols.length === 0) {
+      params.set('preset', activePresetId);
+    }
     if (filters.priceMin !== DEFAULT_FILTERS.priceMin) {
       params.set('minP', String(filters.priceMin));
     }
@@ -191,7 +181,7 @@ export function ObsidianTerminalApp() {
     const qs = params.toString();
     const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     window.history.replaceState(null, '', nextUrl);
-  }, [filters, selectedSymbol]);
+  }, [filters, selectedSymbol, activePresetId, customSymbols.length]);
 
   // Primary Scanner Fetch
   const fetchScan = useCallback(
@@ -199,19 +189,15 @@ export function ObsidianTerminalApp() {
       setIsScanning(true);
       setScanError(null);
       try {
-        const headers = buildByokHeaders(byok);
         let res: Response;
 
-        if (customSymbols.length > 0) {
+        if (targetSymbols.length > 0) {
           res = await fetch('/api/scan', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...headers,
-            },
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               session: filters.sessionMode,
-              symbols: customSymbols,
+              symbols: targetSymbols,
             }),
           });
         } else {
@@ -219,7 +205,7 @@ export function ObsidianTerminalApp() {
             session: filters.sessionMode,
           });
           if (forceRefresh) qs.set('refresh', '1');
-          res = await fetch(`/api/scan?${qs.toString()}`, { headers });
+          res = await fetch(`/api/scan?${qs.toString()}`);
         }
 
         if (!res.ok) {
@@ -230,24 +216,22 @@ export function ObsidianTerminalApp() {
         setLiveRowsOverride(null);
       } catch (err) {
         console.error('[ObsidianTerminal] scan fetch failed:', err);
-        setScanError('Unable to refresh market sweep. Click Rescan to retry.');
+        setScanError('Unable to refresh scanner. Click Refresh to retry.');
       } finally {
         setIsScanning(false);
       }
     },
-    [byok, customSymbols, filters.sessionMode]
+    [targetSymbols, filters.sessionMode]
   );
 
-  // Trigger initial scan once BYOK localStorage has been read (and when session/custom list/BYOK changes)
+  // Trigger initial scan & re-scan whenever watchlist or session mode changes
   useEffect(() => {
-    if (!byokLoaded) return;
     fetchScan(false);
-  }, [byokLoaded, fetchScan]);
+  }, [fetchScan]);
 
   // Periodic background sweep refresh during active market hours only
-  // (pauses automatically when market is closed so zero free-tier quota is wasted overnight/weekends)
   useEffect(() => {
-    if (!byokLoaded || !scanData) return;
+    if (!scanData) return;
     const isMarketActive =
       scanData.marketStatus.isOpen ||
       (filters.sessionMode === 'ext' &&
@@ -261,11 +245,9 @@ export function ObsidianTerminalApp() {
       }
     }, 125_000);
     return () => clearInterval(id);
-  }, [byokLoaded, scanData, filters.sessionMode, fetchScan]);
+  }, [scanData, filters.sessionMode, fetchScan]);
 
-  // Stage-2 Live Quote Polling for top-50 On-Deck stocks (every 20s during active market)
-  // Shares ONE single batched Alpaca IEX snapshot request across all visitors (3 req/min total)
-  // and updates BOTH the scanner table AND the active chart's forming 2H candle + exact Wilder RSI(14).
+  // Stage-2 Live Quote Polling during active market hours (every 20s)
   useEffect(() => {
     if (!scanData) return;
     const isLiveMarket =
@@ -276,20 +258,14 @@ export function ObsidianTerminalApp() {
 
     if (!isLiveMarket) return;
 
-    // Keep pollTargets identical across all shared visitors so everyone shares ONE 20s cached IEX call!
     const pollTargets = scanData.onDeckSymbols.slice(0, 50);
-
     if (pollTargets.length === 0) return;
 
     const pollQuotes = async () => {
       if (document.visibilityState !== 'visible') return;
       try {
-        const qs = new URLSearchParams({
-          symbols: pollTargets.join(','),
-        });
-        const res = await fetch(`/api/quotes?${qs.toString()}`, {
-          headers: buildByokHeaders(byok),
-        });
+        const qs = new URLSearchParams({ symbols: pollTargets.join(',') });
+        const res = await fetch(`/api/quotes?${qs.toString()}`);
         if (!res.ok) return;
         const patch = (await res.json()) as QuotesResponse;
         const qMap = patch.quotes;
@@ -318,7 +294,6 @@ export function ObsidianTerminalApp() {
           });
         });
 
-        // Live-stitch the currently displayed chart's forming 2H candle & exact Wilder RSI(14)
         const liveSelected = selectedSymbol ? qMap[selectedSymbol] : undefined;
         if (liveSelected && liveSelected.price > 0) {
           setChartData((prevChart) => {
@@ -370,7 +345,7 @@ export function ObsidianTerminalApp() {
 
     const timer = setInterval(pollQuotes, 20_000);
     return () => clearInterval(timer);
-  }, [scanData, filters.sessionMode, selectedSymbol, byok]);
+  }, [scanData, filters.sessionMode, selectedSymbol]);
 
   const activeRows = useMemo(
     () => liveRowsOverride ?? scanData?.rows ?? [],
@@ -378,15 +353,14 @@ export function ObsidianTerminalApp() {
   );
 
   // Filter rows according to active scanner controls
-  const matchingRows = useMemo(() => {
+  const { matchingRows, hiddenByPriceCount } = useMemo(() => {
     const q = filters.searchQuery.trim().toUpperCase();
     const rLow = Math.min(filters.rsiMin, filters.rsiMax);
     const rHigh = Math.max(filters.rsiMin, filters.rsiMax);
 
-    return activeRows.filter((row) => {
-      if (row.price < filters.priceMin || row.price > filters.priceMax) {
-        return false;
-      }
+    let hiddenByPrice = 0;
+
+    const passesNonPrice = (row: ScanRow) => {
       if (filters.minVolume > 0 && row.avgVolume < filters.minVolume) {
         return false;
       }
@@ -419,10 +393,25 @@ export function ObsidianTerminalApp() {
         default:
           return true;
       }
-    });
-  }, [activeRows, filters]);
+    };
 
-  const totalOnDeck = useMemo(
+    const out: ScanRow[] = [];
+    for (const row of activeRows) {
+      if (!passesNonPrice(row)) continue;
+      if (row.price < filters.priceMin || row.price > filters.priceMax) {
+        hiddenByPrice++;
+        continue;
+      }
+      out.push(row);
+    }
+
+    return {
+      matchingRows: out,
+      hiddenByPriceCount: targetSymbols.length > 0 ? hiddenByPrice : 0,
+    };
+  }, [activeRows, filters, targetSymbols.length]);
+
+  const totalNear30 = useMemo(
     () =>
       activeRows.filter(
         (r) =>
@@ -439,35 +428,45 @@ export function ObsidianTerminalApp() {
     [matchingRows]
   );
 
-  // Auto-select best initial symbol once rows arrive
+  // Auto-select top visible symbol when scan data changes or current symbol isn't set
   useEffect(() => {
-    if (selectedSymbol || activeRows.length === 0) return;
+    if (activeRows.length === 0) return;
+    const stillInList =
+      selectedSymbol &&
+      (matchingRows.some((r) => r.symbol === selectedSymbol) ||
+        activeRows.some((r) => r.symbol === selectedSymbol));
+
+    if (stillInList) return;
+
     if (matchingRows.length > 0) {
       setSelectedSymbol(matchingRows[0].symbol);
       return;
     }
-    // Fallback to nearest $30-$200 equity to RSI 30 so chart is always populated
     const inPrice = activeRows
       .filter((r) => r.price >= filters.priceMin && r.price <= filters.priceMax)
       .sort((a, b) => Math.abs(a.distanceTo30) - Math.abs(b.distanceTo30));
-    if (inPrice.length > 0) {
-      setSelectedSymbol(inPrice[0].symbol);
-    } else {
-      setSelectedSymbol(activeRows[0].symbol);
-    }
+    setSelectedSymbol(inPrice[0]?.symbol ?? activeRows[0].symbol);
   }, [selectedSymbol, activeRows, matchingRows, filters.priceMin, filters.priceMax]);
 
-  // Alert detector for newly entering RSI-30 touch matches
+  // Alert detector for newly entering RSI-30 hits
   useEffect(() => {
     if (!scanData) return;
-    const currentSet = new Set(matchingRows.map((r) => r.symbol));
+    const rsi30Hits = activeRows.filter(
+      (r) =>
+        r.price >= filters.priceMin &&
+        r.price <= filters.priceMax &&
+        (r.signal === 'touching' ||
+          r.signal === 'crossed_below' ||
+          r.signal === 'crossed_above')
+    );
+    const currentSet = new Set(rsi30Hits.map((r) => r.symbol));
     if (!hasSeededAlertsRef.current) {
       seenMatchesRef.current = currentSet;
       hasSeededAlertsRef.current = true;
       return;
     }
 
-    const newlyEntered = matchingRows.filter(
+    const newlyEntered = rsi30Hits.filter(
       (r) => !seenMatchesRef.current.has(r.symbol)
     );
     seenMatchesRef.current = currentSet;
@@ -488,19 +487,18 @@ export function ObsidianTerminalApp() {
         `RSI-30 Alert: ${top.symbol} ($${top.price.toFixed(2)}, RSI ${top.rsi.toFixed(2)})`
       );
     }
-  }, [matchingRows, scanData, audioEnabled, notificationsEnabled, notify]);
+  }, [activeRows, scanData, filters.priceMin, filters.priceMax, audioEnabled, notificationsEnabled, notify]);
 
   // Load 30D 2H Interactive Chart for selected symbol
   useEffect(() => {
-    if (!selectedSymbol || !byokLoaded) return;
+    if (!selectedSymbol) return;
     let cancelled = false;
     setIsLoadingChart(true);
 
     (async () => {
       try {
         const res = await fetch(
-          `/api/chart/${encodeURIComponent(selectedSymbol)}?session=${filters.sessionMode}`,
-          { headers: buildByokHeaders(byok) }
+          `/api/chart/${encodeURIComponent(selectedSymbol)}?session=${filters.sessionMode}`
         );
         if (!res.ok) throw new Error(`Chart HTTP ${res.status}`);
         const json = (await res.json()) as ChartResponse;
@@ -515,7 +513,7 @@ export function ObsidianTerminalApp() {
     return () => {
       cancelled = true;
     };
-  }, [selectedSymbol, filters.sessionMode, byok, byokLoaded]);
+  }, [selectedSymbol, filters.sessionMode]);
 
   // Load Ticker Research Drawer data on demand
   useEffect(() => {
@@ -530,8 +528,7 @@ export function ObsidianTerminalApp() {
     (async () => {
       try {
         const res = await fetch(
-          `/api/research/${encodeURIComponent(researchSymbol)}`,
-          { headers: buildByokHeaders(byok) }
+          `/api/research/${encodeURIComponent(researchSymbol)}`
         );
         if (!res.ok) throw new Error(`Research HTTP ${res.status}`);
         const json = (await res.json()) as ResearchResponse;
@@ -546,9 +543,9 @@ export function ObsidianTerminalApp() {
     return () => {
       cancelled = true;
     };
-  }, [researchSymbol, byok]);
+  }, [researchSymbol]);
 
-  // Keyboard ↑ / ↓ navigation across matching scanner rows
+  // Keyboard ↑ / ↓ navigation across visible rows
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -573,16 +570,50 @@ export function ObsidianTerminalApp() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [matchingRows, selectedSymbol]);
 
+  const handleSelectPreset = useCallback(
+    (preset: WatchlistPreset) => {
+      setActivePresetId(preset.id);
+      setCustomSymbols([]);
+      setSelectedSymbol('');
+      if (preset.id === 'all') {
+        setFilters((prev) => ({ ...prev, priceMin: 30, priceMax: 200 }));
+        notify('Switched to All Liquid US Equities ($30–$200).');
+      } else if (preset.defaultAllPrices) {
+        setFilters((prev) => ({ ...prev, priceMin: 0, priceMax: 2000 }));
+        notify(`Loaded ${preset.name} (${preset.symbols.length} tickers · all prices).`);
+      } else {
+        notify(`Loaded ${preset.name} (${preset.symbols.length} tickers).`);
+      }
+    },
+    [notify]
+  );
+
+  const handleApplyCustomSymbols = useCallback(
+    (symbols: string[]) => {
+      setCustomSymbols(symbols);
+      setSelectedSymbol('');
+      if (symbols.length > 0) {
+        setFilters((prev) => ({ ...prev, priceMin: 0, priceMax: 2000 }));
+        notify(`Scanning your ${symbols.length} selected ticker${symbols.length === 1 ? '' : 's'}…`);
+      } else {
+        setActivePresetId('all');
+        setFilters((prev) => ({ ...prev, priceMin: 30, priceMax: 200 }));
+        notify('Switched back to All Liquid US Equities.');
+      }
+    },
+    [notify]
+  );
+
   const handleToggleNotifications = async () => {
     if (notificationsEnabled) {
       setNotificationsEnabled(false);
-      notify('Desktop RSI-30 notifications disabled.');
+      notify('Desktop RSI-30 alerts turned off.');
       return;
     }
     const perm = await requestNotificationPermission();
     if (perm === 'granted') {
       setNotificationsEnabled(true);
-      notify('Desktop RSI-30 alerts enabled.');
+      notify('Desktop alerts enabled for RSI-30 hits.');
     } else if (perm === 'unsupported') {
       notify('Desktop notifications are not supported in this browser.');
     } else {
@@ -595,37 +626,18 @@ export function ObsidianTerminalApp() {
     setAudioEnabled(next);
     if (next) {
       playAlertChime();
-      notify('Audio chime enabled for new RSI-30 touches.');
+      notify('Sound chime enabled for RSI-30 hits.');
     } else {
-      notify('Audio chime muted.');
+      notify('Sound chime muted.');
     }
   };
 
   const handleShareUrl = async () => {
     try {
       await navigator.clipboard.writeText(window.location.href);
-      notify('Copied shareable terminal URL with active filters.');
+      notify('Copied shareable link with your active filters.');
     } catch {
       notify('Copy link from browser address bar.');
-    }
-  };
-
-  const handleSaveByok = (nextCreds: ByokCredentials) => {
-    setByok(nextCreds);
-    try {
-      if (
-        !nextCreds.alpacaKeyId &&
-        !nextCreds.alpacaSecretKey &&
-        !nextCreds.finnhubKey
-      ) {
-        window.localStorage.removeItem(BYOK_STORAGE_KEY);
-        notify('Cleared personal BYOK keys — switched back to Shared Feed.');
-      } else {
-        window.localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(nextCreds));
-        notify('Saved personal BYOK keys in browser localStorage.');
-      }
-    } catch {
-      notify('Updated BYOK keys for this session.');
     }
   };
 
@@ -640,17 +652,17 @@ export function ObsidianTerminalApp() {
         marketStatus={scanData?.marketStatus ?? null}
         dataMode={scanData?.dataMode ?? 'shared_live'}
         scannedCount={scanData?.scannedCount ?? 0}
-        universeSize={scanData?.universeSize ?? 534}
         cacheAgeSec={scanData?.cacheAgeSec ?? 0}
         isScanning={isScanning}
         audioEnabled={audioEnabled}
         notificationsEnabled={notificationsEnabled}
-        usedCustomUniverse={customSymbols.length > 0}
+        activeWatchlistLabel={activeWatchlistLabel}
+        isCustomWatchlist={activePresetId !== 'all' || customSymbols.length > 0}
         onRefresh={() => fetchScan(true)}
         onToggleAudio={handleToggleAudio}
         onToggleNotifications={handleToggleNotifications}
         onShareUrl={handleShareUrl}
-        onOpenWatchlist={() => setSettingsOpen(true)}
+        onOpenWatchlist={() => setWatchlistOpen(true)}
       />
 
       <TickerStrip
@@ -662,14 +674,19 @@ export function ObsidianTerminalApp() {
 
       <FilterBar
         filters={filters}
+        activePresetId={activePresetId}
+        hasCustomSymbols={customSymbols.length > 0}
         onChange={(patch) => setFilters((prev) => ({ ...prev, ...patch }))}
+        onSelectPreset={handleSelectPreset}
         onJumpToTicker={(sym) => {
           setSelectedSymbol(sym);
-          notify(`Charting ${sym} (30D 2H ${filters.sessionMode.toUpperCase()})`);
+          notify(`Loaded ${sym} 30D 2H chart`);
         }}
         onResetDefaults={() => {
+          setActivePresetId(WATCHLIST_PRESETS[0].id);
+          setCustomSymbols([]);
           setFilters(DEFAULT_FILTERS);
-          notify('Reset filters to default ($30–$200 · Closest to 30 · RTH).');
+          notify('Reset to All US Equities ($30–$200 · Closest to 30).');
         }}
       />
 
@@ -694,14 +711,18 @@ export function ObsidianTerminalApp() {
         <div className="lg:col-span-5 xl:col-span-5 lg:h-[calc(100vh-235px)] lg:min-h-[560px]">
           <ScannerTable
             rows={matchingRows}
-            totalOnDeck={totalOnDeck}
+            totalNear30={totalNear30}
             totalEarningsFlagged={totalEarningsFlagged}
+            hiddenByPriceCount={hiddenByPriceCount}
             selectedSymbol={selectedSymbol}
             isLoading={isScanning}
             onSelectSymbol={setSelectedSymbol}
             onOpenResearch={(sym) => setResearchSymbol(sym)}
-            onShowOnDeck={() =>
+            onShowClosest30={() =>
               setFilters((prev) => ({ ...prev, rsiMode: 'oversold_radar' }))
+            }
+            onShowAllPrices={() =>
+              setFilters((prev) => ({ ...prev, priceMin: 0, priceMax: 2000 }))
             }
           />
         </div>
@@ -722,7 +743,7 @@ export function ObsidianTerminalApp() {
 
       <FooterDisclaimer />
 
-      {/* Slide-out Ticker Research & Risk Guardrails Drawer */}
+      {/* Slide-out Earnings, Insiders & News Drawer */}
       <ResearchDrawer
         symbol={researchSymbol}
         currentPrice={selectedRowForDrawer?.price ?? chartData?.latestPrice}
@@ -732,21 +753,14 @@ export function ObsidianTerminalApp() {
         onClose={() => setResearchSymbol(null)}
       />
 
-      {/* Slide-out BYOK & Custom Universe Settings Drawer */}
-      <SettingsDrawer
-        open={settingsOpen}
-        byok={byok}
+      {/* Slide-out Preselected Watchlist & Visual Ticker Picker */}
+      <WatchlistDrawer
+        open={watchlistOpen}
+        activePresetId={activePresetId}
         customSymbols={customSymbols}
-        onClose={() => setSettingsOpen(false)}
-        onSaveByok={handleSaveByok}
-        onApplyCustomUniverse={(syms) => {
-          setCustomSymbols(syms);
-          notify(
-            syms.length > 0
-              ? `Scanning custom universe (${syms.length} symbols)…`
-              : 'Switched back to curated S&P 500 + Nasdaq-100 universe.'
-          );
-        }}
+        onClose={() => setWatchlistOpen(false)}
+        onSelectPreset={handleSelectPreset}
+        onApplyCustomSymbols={handleApplyCustomSymbols}
       />
 
       {/* Crisp Floating Toast */}

@@ -4,7 +4,8 @@ import {
   Activity,
   Bell,
   BellOff,
-  ListFilter,
+  ChevronDown,
+  Layers,
   RefreshCw,
   Share2,
   Volume2,
@@ -16,12 +17,12 @@ interface TerminalHeaderProps {
   marketStatus: MarketStatus | null;
   dataMode: DataSourceMode;
   scannedCount: number;
-  universeSize: number;
   cacheAgeSec: number;
   isScanning: boolean;
   audioEnabled: boolean;
   notificationsEnabled: boolean;
-  usedCustomUniverse: boolean;
+  activeWatchlistLabel: string;
+  isCustomWatchlist: boolean;
   onRefresh: () => void;
   onToggleAudio: () => void;
   onToggleNotifications: () => void;
@@ -33,12 +34,12 @@ export function TerminalHeader({
   marketStatus,
   dataMode,
   scannedCount,
-  universeSize,
   cacheAgeSec,
   isScanning,
   audioEnabled,
   notificationsEnabled,
-  usedCustomUniverse,
+  activeWatchlistLabel,
+  isCustomWatchlist,
   onRefresh,
   onToggleAudio,
   onToggleNotifications,
@@ -97,14 +98,9 @@ export function TerminalHeader({
             >
               {statusPill.label}
             </span>
-            {usedCustomUniverse ? (
-              <span className="rounded border border-[#a78bfa]/40 bg-[#a78bfa]/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-[#c4b5fd]">
-                CUSTOM ({universeSize})
-              </span>
-            ) : null}
             <span className="hidden font-mono text-[11px] text-[#6d788b] md:inline">
               {scannedCount > 0
-                ? `${scannedCount} US equities · ${cacheAgeSec === 0 ? 'just updated' : `updated ${cacheAgeSec}s ago`}`
+                ? `${scannedCount} stocks scanned · ${cacheAgeSec === 0 ? 'just updated' : `updated ${cacheAgeSec}s ago`}`
                 : 'Loading market scan…'}
             </span>
           </div>
@@ -112,6 +108,21 @@ export function TerminalHeader({
 
         {/* Right Controls */}
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onOpenWatchlist}
+            title="Switch sector preset or pick specific stocks to scan"
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1.5 font-mono text-[11px] font-semibold transition ${
+              isCustomWatchlist
+                ? 'border-[#00d4ff]/60 bg-[#00d4ff]/12 text-[#00d4ff]'
+                : 'border-[#263042] bg-[#0d111a] text-white hover:border-[#00d4ff]/50'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5 text-[#00d4ff]" />
+            <span>{activeWatchlistLabel}</span>
+            <ChevronDown className="h-3 w-3 opacity-70" />
+          </button>
+
           <button
             type="button"
             onClick={onRefresh}
@@ -126,7 +137,7 @@ export function TerminalHeader({
           <button
             type="button"
             onClick={onToggleAudio}
-            title={audioEnabled ? 'Mute RSI-30 alert chime' : 'Enable RSI-30 alert chime'}
+            title={audioEnabled ? 'Mute RSI-30 alert sound' : 'Play chime when a stock hits RSI 30'}
             className={`inline-flex items-center justify-center rounded border p-1.5 transition ${
               audioEnabled
                 ? 'border-[#00e676]/50 bg-[#00e676]/12 text-[#00e676]'
@@ -143,7 +154,7 @@ export function TerminalHeader({
             title={
               notificationsEnabled
                 ? 'Disable desktop notifications'
-                : 'Enable desktop alerts on RSI-30 hits'
+                : 'Enable desktop alerts when a stock hits RSI 30'
             }
             className={`inline-flex items-center justify-center rounded border p-1.5 transition ${
               notificationsEnabled
@@ -158,21 +169,11 @@ export function TerminalHeader({
           <button
             type="button"
             onClick={onShareUrl}
-            title="Copy shareable link with active filters"
+            title="Copy shareable link with your active filters and watchlist"
             className="inline-flex items-center gap-1.5 rounded border border-[#242c3b] bg-[#0d1017] px-2.5 py-1.5 font-mono text-[11px] font-medium text-[#d3dce8] transition hover:border-[#00d4ff]/50 hover:text-[#00d4ff]"
           >
             <Share2 className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Share</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenWatchlist}
-            title="Scan a custom ticker list or upload a CSV watchlist"
-            className="inline-flex items-center gap-1.5 rounded border border-[#242c3b] bg-[#0d1017] px-2.5 py-1.5 font-mono text-[11px] font-medium text-[#d3dce8] transition hover:border-[#37435a] hover:bg-[#141925]"
-          >
-            <ListFilter className="h-3.5 w-3.5 text-[#9aa6ba]" />
-            <span className="hidden sm:inline">Watchlist</span>
           </button>
         </div>
       </div>

@@ -20,13 +20,15 @@ type SortKey =
 
 interface ScannerTableProps {
   rows: ScanRow[];
-  totalOnDeck: number;
+  totalNear30: number;
   totalEarningsFlagged: number;
+  hiddenByPriceCount: number;
   selectedSymbol: string;
   isLoading: boolean;
   onSelectSymbol: (symbol: string) => void;
   onOpenResearch: (symbol: string) => void;
-  onShowOnDeck?: () => void;
+  onShowClosest30?: () => void;
+  onShowAllPrices?: () => void;
 }
 
 function formatVolume(vol: number): string {
@@ -116,7 +118,7 @@ function SignalBadge({ row }: { row: ScanRow }) {
   if (row.isOnDeck) {
     return (
       <span className="inline-flex whitespace-nowrap items-center rounded border border-[#2a3448] bg-[#121722] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#9aa7bd]">
-        ON-DECK
+        NEAR 30
       </span>
     );
   }
@@ -127,13 +129,15 @@ function SignalBadge({ row }: { row: ScanRow }) {
 
 export function ScannerTable({
   rows,
-  totalOnDeck,
+  totalNear30,
   totalEarningsFlagged,
+  hiddenByPriceCount,
   selectedSymbol,
   isLoading,
   onSelectSymbol,
   onOpenResearch,
-  onShowOnDeck,
+  onShowClosest30,
+  onShowAllPrices,
 }: ScannerTableProps) {
   const [sortKey, setSortKey] = useState<SortKey>('distanceTo30');
   const [sortAsc, setSortAsc] = useState(true);
@@ -202,8 +206,8 @@ export function ScannerTable({
             Showing <strong className="text-[#00d4ff] tabular-nums">{rows.length}</strong>
           </span>
           <span className="hidden text-[#8e9ab0] sm:inline">
-            On-Deck (22–38):{' '}
-            <strong className="text-[#d6dfec] tabular-nums">{totalOnDeck}</strong>
+            Near 30 (22–38):{' '}
+            <strong className="text-[#d6dfec] tabular-nums">{totalNear30}</strong>
           </span>
           {totalEarningsFlagged > 0 ? (
             <span className="inline-flex items-center gap-1 text-[#ffb300]">
@@ -211,9 +215,18 @@ export function ScannerTable({
               <span className="tabular-nums">{totalEarningsFlagged} ER&lt;7d</span>
             </span>
           ) : null}
+          {hiddenByPriceCount > 0 && onShowAllPrices ? (
+            <button
+              type="button"
+              onClick={onShowAllPrices}
+              className="rounded border border-[#2a3448] bg-[#111622] px-1.5 py-0.5 text-[10px] text-[#00d4ff] transition hover:border-[#00d4ff]/50"
+            >
+              +{hiddenByPriceCount} outside price range · Show All
+            </button>
+          ) : null}
         </div>
         <span className="font-mono text-[10px] text-[#5e6a7e]">
-          ↑/↓ keys navigate · click row for 30D 2H chart
+          Click any stock for 30D 2H chart
         </span>
       </div>
 
@@ -234,13 +247,13 @@ export function ScannerTable({
             <p className="max-w-sm text-xs text-[#6d798f]">
               Switch to <strong className="text-[#00d4ff]">Closest to 30</strong> to view the most oversold equities right now.
             </p>
-            {onShowOnDeck ? (
+            {onShowClosest30 ? (
               <button
                 type="button"
-                onClick={onShowOnDeck}
+                onClick={onShowClosest30}
                 className="mt-1 rounded border border-[#00d4ff]/50 bg-[#00d4ff]/12 px-3 py-1.5 font-mono text-xs font-semibold text-[#00d4ff] transition hover:bg-[#00d4ff]/20"
               >
-                Show Closest to RSI 30
+                Show Closest to 30
               </button>
             ) : null}
           </div>

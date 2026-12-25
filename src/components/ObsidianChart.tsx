@@ -514,30 +514,33 @@ export function ObsidianChart({
           <button
             type="button"
             onClick={() => setOverlays((o) => ({ ...o, bb: !o.bb }))}
+            title="Toggle Bollinger Bands (20, 2)"
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold transition ${
               overlays.bb
                 ? 'border-[#a78bfa]/60 bg-[#a78bfa]/15 text-[#c4b5fd]'
                 : 'border-[#202736] bg-[#0c1018] text-[#6d798f] hover:text-white'
             }`}
           >
-            BB(20,2)
+            Bollinger
           </button>
 
           <button
             type="button"
             onClick={() => setOverlays((o) => ({ ...o, donchian: !o.donchian }))}
+            title="Toggle 20-period Donchian Channels"
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold transition ${
               overlays.donchian
                 ? 'border-[#38bdf8]/60 bg-[#38bdf8]/15 text-[#7dd3fc]'
                 : 'border-[#202736] bg-[#0c1018] text-[#6d798f] hover:text-white'
             }`}
           >
-            Donchian(20)
+            Donchian
           </button>
 
           <button
             type="button"
             onClick={() => setOverlays((o) => ({ ...o, vwap: !o.vwap }))}
+            title="Toggle Session VWAP"
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold transition ${
               overlays.vwap
                 ? 'border-[#ffb300]/60 bg-[#ffb300]/15 text-[#ffd54f]'
@@ -554,14 +557,14 @@ export function ObsidianChart({
             onClick={() =>
               onChangeSessionMode(sessionMode === 'rth' ? 'ext' : 'rth')
             }
-            title="Toggle between RTH (9:30–16:00 ET) and Extended Hours 2H candle boundaries"
+            title="Switch between Regular Hours (9:30–16:00 ET) and Extended Hours candles"
             className={`rounded border px-2 py-1 font-mono text-[10px] font-semibold transition ${
               sessionMode === 'ext'
                 ? 'border-[#ffb300]/50 bg-[#ffb300]/12 text-[#ffb300]'
                 : 'border-[#242c3b] bg-[#0c1018] text-[#cbd5e1] hover:border-[#3c4a64]'
             }`}
           >
-            {sessionMode === 'rth' ? 'RTH 2H' : 'EXT 2H'}
+            {sessionMode === 'rth' ? 'Regular 2H' : 'Extended 2H'}
           </button>
 
           {chartData ? (
@@ -571,7 +574,7 @@ export function ObsidianChart({
               className="inline-flex items-center gap-1 rounded border border-[#00d4ff]/45 bg-[#00d4ff]/10 px-2 py-1 font-mono text-[10px] font-semibold text-[#00d4ff] transition hover:bg-[#00d4ff]/20"
             >
               <FileSearch className="h-3 w-3" />
-              <span>Risk &amp; Catalysts</span>
+              <span>Earnings &amp; Insiders</span>
             </button>
           ) : null}
         </div>
