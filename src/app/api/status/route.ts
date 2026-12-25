@@ -4,6 +4,7 @@ import { getOrSetCache } from '@/lib/cache';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
 import { apiErrorJson, PUBLIC_CORS_HEADERS } from '@/lib/site';
 import { DEFAULT_SYMBOLS } from '@/lib/universe';
+import { fetchUpstreamJson } from '@/lib/upstream-proxy';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +15,19 @@ export function OPTIONS() {
 export async function GET(request: Request) {
   try {
     const creds = resolveCredentials(request);
+    if (!creds.hasAlpaca) {
+      const upstream = await fetchUpstreamJson<Record<string, unknown>>('/api/status', {
+        request,
+        timeoutMs: 8_000,
+      });
+      if (upstream && upstream.marketStatus) {
+        return NextResponse.json(
+          { ...upstream, upstreamProxy: true },
+          { headers: buildCacheHeaders(false, 30, 30) }
+        );
+      }
+    }
+
     const alpacaAuth =
       creds.hasAlpaca && creds.alpacaKeyId && creds.alpacaSecretKey
         ? { keyId: creds.alpacaKeyId, secretKey: creds.alpacaSecretKey }

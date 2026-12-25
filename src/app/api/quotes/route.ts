@@ -9,6 +9,7 @@ import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
 import { round2 } from '@/lib/indicators';
 import { computeFallbackMarketStatus } from '@/lib/market-hours';
 import { parseCustomTickers } from '@/lib/universe';
+import { fetchUpstreamJson } from '@/lib/upstream-proxy';
 import type { QuotesPatchItem, QuotesResponse } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -25,12 +26,28 @@ export async function GET(request: Request) {
     const symbols = parseCustomTickers(symbolsRaw, 50);
 
     const creds = resolveCredentials(request);
-    if (
-      symbols.length === 0 ||
-      !creds.hasAlpaca ||
-      !creds.alpacaKeyId ||
-      !creds.alpacaSecretKey
-    ) {
+    if (symbols.length === 0) {
+      return NextResponse.json(
+        {
+          quotes: {},
+          marketStatus: computeFallbackMarketStatus(),
+          dataMode: creds.dataMode,
+          fetchedAt: new Date().toISOString(),
+        } satisfies QuotesResponse,
+        { headers: { 'Cache-Control': 'private, no-store' } }
+      );
+    }
+
+    if (!creds.hasAlpaca || !creds.alpacaKeyId || !creds.alpacaSecretKey) {
+      const upstream = await fetchUpstreamJson<QuotesResponse>(
+        `/api/quotes?symbols=${encodeURIComponent(symbols.join(','))}`,
+        { request, timeoutMs: 10_000 }
+      );
+      if (upstream && upstream.quotes) {
+        return NextResponse.json(upstream, {
+          headers: buildCacheHeaders(false, 15, 10),
+        });
+      }
       return NextResponse.json(
         {
           quotes: {},

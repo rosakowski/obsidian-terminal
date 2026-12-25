@@ -6,6 +6,7 @@ import { fetchFinnhubTickerResearch } from './finnhub';
 import { getServerEnvCredentials } from './scanner-service';
 import { fetchSecRecentFilings } from './sec-edgar';
 import { getSymbolMeta } from './universe';
+import { fetchUpstreamJson } from './upstream-proxy';
 import type { ResearchResponse } from './types';
 
 export async function getCachedResearch(
@@ -16,6 +17,16 @@ export async function getCachedResearch(
   const creds = credsOverride ?? getServerEnvCredentials();
 
   if (!creds.hasFinnhub || !creds.finnhubKey) {
+    const proxied = await getOrSetCache<ResearchResponse | null>(
+      `upstream:research:${symbol}`,
+      900,
+      ['research', 'upstream'],
+      () => fetchUpstreamJson<ResearchResponse>(`/api/research/${encodeURIComponent(symbol)}`),
+      false
+    );
+    if (proxied.data && proxied.data.symbol) {
+      return proxied.data;
+    }
     return buildDemoResearchResponse(symbol);
   }
 

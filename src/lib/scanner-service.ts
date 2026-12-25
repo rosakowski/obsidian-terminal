@@ -30,6 +30,7 @@ import {
 import { peekCachedInsiderSummaries } from './insiders-cache';
 import { getEtParts } from './market-hours';
 import { DEFAULT_SYMBOLS, getSymbolMeta } from './universe';
+import { fetchUpstreamJson } from './upstream-proxy';
 import type {
   Bar,
   ChartResponse,
@@ -350,6 +351,30 @@ export async function getCachedScan(options: {
   const isDefaultPriceBand = minP >= 25 && maxP <= 220;
 
   if (!creds.hasAlpaca || !creds.alpacaKeyId || !creds.alpacaSecretKey) {
+    const upstreamKey = usedCustomUniverse
+      ? `upstream:scan:${sessionMode}:custom:${boundedSymbols.slice().sort().join(',')}`
+      : `upstream:scan:${sessionMode}:${minP}-${maxP}`;
+    const proxied = await getOrSetCache<ScanResponse | null>(
+      upstreamKey,
+      90,
+      ['scan', 'upstream'],
+      () =>
+        usedCustomUniverse
+          ? fetchUpstreamJson<ScanResponse>('/api/scan', {
+              method: 'POST',
+              body: { session: sessionMode, symbols: boundedSymbols, minP, maxP },
+            })
+          : fetchUpstreamJson<ScanResponse>(
+              `/api/scan?session=${sessionMode}&minP=${minP}&maxP=${maxP}`
+            ),
+      Boolean(options.forceRefresh)
+    );
+    if (proxied.data && Array.isArray(proxied.data.rows) && proxied.data.rows.length > 0) {
+      return {
+        ...proxied.data,
+        cacheAgeSec: Math.max(0, Math.round((Date.now() - proxied.cachedAt) / 1000)),
+      };
+    }
     return buildDemoScanResponse(boundedSymbols, sessionMode, usedCustomUniverse);
   }
 
@@ -401,6 +426,19 @@ export async function getCachedChart(options: {
   const creds = options.creds ?? getServerEnvCredentials();
 
   if (!creds.hasAlpaca || !creds.alpacaKeyId || !creds.alpacaSecretKey) {
+    const proxied = await getOrSetCache<ChartResponse | null>(
+      `upstream:chart:${symbol}:${sessionMode}`,
+      25,
+      ['chart', 'upstream'],
+      () =>
+        fetchUpstreamJson<ChartResponse>(
+          `/api/chart/${encodeURIComponent(symbol)}?session=${sessionMode}`
+        ),
+      false
+    );
+    if (proxied.data && Array.isArray(proxied.data.bars) && proxied.data.bars.length > 0) {
+      return proxied.data;
+    }
     return buildDemoChartResponse(symbol, sessionMode);
   }
 

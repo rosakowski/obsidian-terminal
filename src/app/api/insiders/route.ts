@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { buildCacheHeaders, resolveCredentials } from '@/lib/credentials';
 import { hydrateInsiderSummaries } from '@/lib/insiders-cache';
 import { parseCustomTickers } from '@/lib/universe';
+import { fetchUpstreamJson } from '@/lib/upstream-proxy';
+import type { InsiderSummary } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +21,24 @@ export async function GET(request: Request) {
     }
 
     const creds = resolveCredentials(request);
+    if (!creds.hasFinnhub) {
+      const upstream = await fetchUpstreamJson<{
+        summaries: Record<string, InsiderSummary>;
+        pendingSymbols: string[];
+      }>(`/api/insiders?symbols=${encodeURIComponent(symbols.join(','))}`, {
+        request,
+        timeoutMs: 12_000,
+      });
+      if (upstream && upstream.summaries) {
+        return NextResponse.json(upstream, {
+          headers:
+            upstream.pendingSymbols?.length > 0
+              ? { 'Cache-Control': 'private, no-store' }
+              : buildCacheHeaders(false, 1800, 1800),
+        });
+      }
+    }
+
     const { summaries, pendingSymbols } = await hydrateInsiderSummaries(
       symbols,
       creds.finnhubKey,
