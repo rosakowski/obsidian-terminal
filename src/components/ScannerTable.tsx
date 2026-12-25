@@ -16,6 +16,7 @@ type SortKey =
   | 'price'
   | 'changePct'
   | 'rsi'
+  | 'insiders'
   | 'avgVolume';
 
 interface ScannerTableProps {
@@ -38,6 +39,24 @@ function formatVolume(vol: number): string {
   if (vol >= 1_000_000) return `${(vol / 1_000_000).toFixed(1)}M`;
   if (vol >= 1_000) return `${(vol / 1_000).toFixed(0)}K`;
   return String(vol);
+}
+
+function formatCompactDollars(val: number): string {
+  const abs = Math.abs(val);
+  const sign = val > 0 ? '+' : val < 0 ? '-' : '';
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(1)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(0)}K`;
+  return `${sign}$${abs}`;
+}
+
+function insiderSortScore(row: ScanRow): number {
+  const s = row.insiderSummary;
+  if (!s) return -1e18; // still loading -> always at bottom
+  if (s.status === 'etf') return -1e17; // ETFs below equities with filings
+  // Prioritize net dollar flow; tie-break by (buysCount - sellsCount)
+  if (s.netValue !== 0) return s.netValue;
+  return (s.buysCount - s.sellsCount) * 1000;
 }
 
 function RsiSparkline({ values }: { values: number[] }) {
@@ -159,6 +178,7 @@ export function ScannerTable({
       setSortAsc((v) => !v);
     } else {
       setSortKey(key);
+      // Default Insiders sort to DESC (highest net insider buying at top!)
       setSortAsc(key === 'symbol' || key === 'distanceTo30' || key === 'rsi');
     }
   };
@@ -175,6 +195,13 @@ export function ScannerTable({
           return (a.changePct - b.changePct) * dir;
         case 'rsi':
           return (a.rsi - b.rsi) * dir;
+        case 'insiders': {
+          // Keep ETFs and still-loading rows cleanly at bottom regardless of sort direction
+          const aLoaded = a.insiderSummary?.status === 'ready';
+          const bLoaded = b.insiderSummary?.status === 'ready';
+          if (aLoaded !== bLoaded) return aLoaded ? -1 : 1;
+          return (insiderSortScore(a) - insiderSortScore(b)) * dir;
+        }
         case 'avgVolume':
           return (a.avgVolume - b.avgVolume) * dir;
         case 'distanceTo30':
@@ -318,7 +345,17 @@ export function ScannerTable({
                     Signal <SortIcon col="distanceTo30" />
                   </button>
                 </th>
-                <th className="hidden px-2 py-2 text-right md:table-cell">
+                <th className="px-2 py-2 text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('insiders')}
+                    title="Sort by 6-month open-market SEC Form 4 insider buys vs sells"
+                    className="inline-flex items-center gap-1 hover:text-white"
+                  >
+                    Insiders <SortIcon col="insiders" />
+                  </button>
+                </th>
+                <th className="hidden px-2 py-2 text-right xl:table-cell">
                   <button
                     type="button"
                     onClick={() => toggleSort('avgVolume')}
@@ -411,8 +448,78 @@ export function ScannerTable({
                       />
                     </td>
 
+                    {/* Insiders (6m Buy vs Sell) */}
+                    <td className="px-2 py-2 text-right">
+                      {!row.insiderSummary ? (
+                        <span
+                          title="Loading 6-month Form 4 insider activity…"
+                          className="inline-block h-2 w-8 animate-pulse rounded bg-[#1b2230]"
+                        />
+                      ) : row.insiderSummary.status === 'etf' ? (
+                        <span className="font-mono text-[10px] text-[#4e596c]">
+                          ETF
+                        </span>
+                      ) : row.insiderSummary.buysCount === 0 &&
+                        row.insiderSummary.sellsCount === 0 ? (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenResearch(row.symbol);
+                          }}
+                          title="No open-market Form 4 buys or sells in trailing 6 months"
+                          className="font-mono text-[10px] text-[#556175] hover:text-[#9aa7bd]"
+                        >
+                          0B / 0S
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenResearch(row.symbol);
+                          }}
+                          title={`6-Month Open-Market Form 4: ${row.insiderSummary.buysCount} Buys (${formatCompactDollars(row.insiderSummary.buyValue)}) vs ${row.insiderSummary.sellsCount} Sells (${formatCompactDollars(-row.insiderSummary.sellValue)})`}
+                          className="inline-flex flex-col items-end text-right transition hover:opacity-85"
+                        >
+                          <span className="whitespace-nowrap font-mono text-[11px] font-semibold tabular-nums">
+                            <span
+                              className={
+                                row.insiderSummary.buysCount > 0
+                                  ? 'text-[#00e676]'
+                                  : 'text-[#606c80]'
+                              }
+                            >
+                              {row.insiderSummary.buysCount}B
+                            </span>
+                            <span className="mx-0.5 text-[#475366]">/</span>
+                            <span
+                              className={
+                                row.insiderSummary.sellsCount > 0
+                                  ? 'text-[#ff5c77]'
+                                  : 'text-[#606c80]'
+                              }
+                            >
+                              {row.insiderSummary.sellsCount}S
+                            </span>
+                          </span>
+                          {row.insiderSummary.netValue !== 0 ? (
+                            <span
+                              className={`whitespace-nowrap font-mono text-[9px] tabular-nums ${
+                                row.insiderSummary.netValue > 0
+                                  ? 'text-[#00e676]/85'
+                                  : 'text-[#ff5c77]/85'
+                              }`}
+                            >
+                              {formatCompactDollars(row.insiderSummary.netValue)}
+                            </span>
+                          ) : null}
+                        </button>
+                      )}
+                    </td>
+
                     {/* Avg Vol */}
-                    <td className="hidden px-2 py-2 text-right text-[#9aa7bd] tabular-nums md:table-cell">
+                    <td className="hidden px-2 py-2 text-right text-[#9aa7bd] tabular-nums xl:table-cell">
                       {formatVolume(row.avgVolume)}
                     </td>
 

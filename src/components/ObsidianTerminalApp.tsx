@@ -16,6 +16,7 @@ import {
 import { getPresetById, WATCHLIST_PRESETS, type WatchlistPreset } from '@/lib/presets';
 import type {
   ChartResponse,
+  InsiderSummary,
   QuotesResponse,
   ResearchResponse,
   RsiFilterMode,
@@ -116,6 +117,9 @@ export function ObsidianTerminalApp({
   // Market data state (hydrated immediately from SSR when available!)
   const [scanData, setScanData] = useState<ScanResponse | null>(initialScanData);
   const [liveRowsOverride, setLiveRowsOverride] = useState<ScanRow[] | null>(null);
+  const [insiderSummaries, setInsiderSummaries] = useState<
+    Record<string, InsiderSummary>
+  >({});
   const [isScanning, setIsScanning] = useState(!initialScanData);
   const [scanError, setScanError] = useState<string | null>(null);
 
@@ -375,10 +379,62 @@ export function ObsidianTerminalApp({
     return () => clearInterval(timer);
   }, [scanData, filters.sessionMode, selectedSymbol]);
 
-  const activeRows = useMemo(
-    () => liveRowsOverride ?? scanData?.rows ?? [],
-    [liveRowsOverride, scanData]
-  );
+  const activeRows = useMemo(() => {
+    const base = liveRowsOverride ?? scanData?.rows ?? [];
+    if (Object.keys(insiderSummaries).length === 0) return base;
+    return base.map((row) =>
+      row.insiderSummary
+        ? row
+        : insiderSummaries[row.symbol]
+          ? { ...row, insiderSummary: insiderSummaries[row.symbol] }
+          : row
+    );
+  }, [liveRowsOverride, scanData, insiderSummaries]);
+
+  // Progressive 12-hour cached SEC Form 4 insider Buy/Sell hydration for visible scanner rows
+  useEffect(() => {
+    const base = scanData?.rows ?? [];
+    if (base.length === 0) return;
+
+    const missing = base
+      .filter((r) => !r.insiderSummary && !insiderSummaries[r.symbol])
+      .map((r) => r.symbol);
+
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+
+    (async () => {
+      let queue = missing.slice(0, 60);
+      let passes = 0;
+      while (queue.length > 0 && passes < 3 && !cancelled) {
+        passes++;
+        try {
+          const qs = new URLSearchParams({ symbols: queue.join(',') });
+          const res = await fetch(`/api/insiders?${qs.toString()}`);
+          if (!res.ok) break;
+          const json = (await res.json()) as {
+            summaries?: Record<string, InsiderSummary>;
+            pendingSymbols?: string[];
+          };
+          if (cancelled) break;
+          if (json.summaries && Object.keys(json.summaries).length > 0) {
+            setInsiderSummaries((prev) => ({ ...prev, ...json.summaries }));
+          }
+          queue = json.pendingSymbols ?? [];
+          if (queue.length > 0 && !cancelled) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        } catch {
+          break;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [scanData]);
 
   // Filter rows according to active scanner controls
   const { matchingRows, hiddenByPriceCount } = useMemo(() => {

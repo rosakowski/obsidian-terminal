@@ -27,6 +27,7 @@ import {
   computeWilderRsiWithState,
   round2,
 } from './indicators';
+import { peekCachedInsiderSummaries } from './insiders-cache';
 import { getEtParts } from './market-hours';
 import { DEFAULT_SYMBOLS, getSymbolMeta } from './universe';
 import type {
@@ -201,13 +202,14 @@ async function runTwoStageLiveScan(params: {
     deepSymbols = scored.slice(0, 56).map((s) => s.symbol);
   }
 
-  // Stage 2: Exact 30Min Consolidated SIP bars (~1.3 pages/ticker) + live IEX snapshots
-  const [bars30Res, rawSnaps] = await Promise.all([
+  // Stage 2: Exact 30Min Consolidated SIP bars (~1.3 pages/ticker) + live IEX snapshots + cached 12h insider peek
+  const [bars30Res, rawSnaps, cachedInsiders] = await Promise.all([
     fetchSip30MinBarsComplete(deepSymbols, alpacaAuth, {
       lookbackDays: 35,
       concurrency: 6,
     }),
     fetchIexSnapshots(deepSymbols, alpacaAuth),
+    peekCachedInsiderSummaries(deepSymbols),
   ]);
 
   const { barsBySymbol, sipCutoffIso } = bars30Res;
@@ -295,6 +297,7 @@ async function runTwoStageLiveScan(params: {
       sparkline,
       earnings,
       erWithin7d,
+      insiderSummary: cachedInsiders[sym],
       liveStitched,
       quoteSource: liveStitched ? 'iex_stitch' : 'sip',
     });

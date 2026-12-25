@@ -58,6 +58,16 @@ export interface EarningsInfo {
   year?: number;
 }
 
+export interface InsiderSummary {
+  buysCount: number;
+  sellsCount: number;
+  buyValue: number;
+  sellValue: number;
+  netValue: number;
+  netShares: number;
+  status: 'ready' | 'etf';
+}
+
 export interface ScanRow {
   symbol: string;
   name: string;
@@ -79,6 +89,7 @@ export interface ScanRow {
   sparkline: number[];
   earnings: EarningsInfo | null;
   erWithin7d: boolean;
+  insiderSummary?: InsiderSummary;
   liveStitched: boolean;
   quoteSource: 'sip' | 'iex_stitch' | 'finnhub_stitch' | 'demo';
 }

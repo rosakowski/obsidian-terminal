@@ -3,6 +3,7 @@ import type {
   CompanyMetrics,
   CompanyNewsItem,
   EarningsInfo,
+  InsiderSummary,
   InsiderTransaction,
 } from './types';
 
@@ -128,6 +129,83 @@ export async function fetchFinnhubQuote(
     open: q.o ?? q.c,
     timestampSec: q.t ?? Math.floor(Date.now() / 1000),
   };
+}
+
+/**
+ * Lightweight 1-call trailing-180-day open-market SEC Form 4 Buy vs Sell summary
+ * for scanner table sorting. Returns `{ rateLimited: true }` on HTTP 429 so callers
+ * can stop immediately without exhausting Finnhub's 60 req/min free quota.
+ */
+export async function fetchFinnhubInsiderSummary(
+  symbol: string,
+  apiKey: string
+): Promise<{ summary: InsiderSummary | null; rateLimited: boolean }> {
+  try {
+    const sym = symbol.toUpperCase();
+    const qs = new URLSearchParams({ symbol: sym, token: apiKey });
+    const res = await fetch(
+      `${FINNHUB_BASE}/stock/insider-transactions?${qs.toString()}`,
+      { signal: AbortSignal.timeout(7000), cache: 'no-store' }
+    );
+    if (res.status === 429) {
+      return { summary: null, rateLimited: true };
+    }
+    if (!res.ok) {
+      return { summary: null, rateLimited: false };
+    }
+    const raw = (await res.json()) as {
+      data?: Array<{
+        name?: string;
+        change?: number;
+        transactionPrice?: number;
+        transactionDate?: string;
+        transactionCode?: string;
+        isDerivative?: boolean;
+      }>;
+    };
+
+    const cutoff180Str = formatYmd(new Date(Date.now() - 180 * 86400000));
+    let buysCount = 0;
+    let sellsCount = 0;
+    let buyValue = 0;
+    let sellValue = 0;
+    let netShares = 0;
+
+    for (const t of raw?.data ?? []) {
+      if (!t.name || !t.transactionDate || t.isDerivative) continue;
+      if (t.transactionDate < cutoff180Str) continue;
+      const code = (t.transactionCode ?? '').toUpperCase();
+      if (code !== 'P' && code !== 'S') continue;
+      const shares = Math.abs(Number(t.change ?? 0));
+      const price = Number(t.transactionPrice ?? 0);
+      const val = Math.round(shares * price);
+      if (code === 'P') {
+        buysCount++;
+        buyValue += val;
+        netShares += shares;
+      } else {
+        sellsCount++;
+        sellValue += val;
+        netShares -= shares;
+      }
+    }
+
+    return {
+      summary: {
+        buysCount,
+        sellsCount,
+        buyValue,
+        sellValue,
+        netValue: buyValue - sellValue,
+        netShares,
+        status: 'ready',
+      },
+      rateLimited: false,
+    };
+  } catch (err) {
+    console.error('[finnhub] insider summary error:', symbol, err);
+    return { summary: null, rateLimited: false };
+  }
 }
 
 /**
