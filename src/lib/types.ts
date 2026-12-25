@@ -30,7 +30,15 @@ export interface Bar {
   low: number;
   close: number;
   volume: number;
+  /** Volume-weighted average trade price for this bar (exact SIP vw when available) */
+  vw?: number;
   isForming?: boolean;
+}
+
+export interface WilderRsiState {
+  prevClose: number;
+  prevAvgGain: number;
+  prevAvgLoss: number;
 }
 
 export type SignalType =
@@ -61,6 +69,7 @@ export interface ScanRow {
   prevRsi: number;
   rsiDelta: number;
   distanceTo30: number;
+  rsiState?: WilderRsiState;
   signal: SignalType;
   isOnDeck: boolean;
   avgVolume: number;

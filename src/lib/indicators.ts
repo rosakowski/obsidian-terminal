@@ -1,18 +1,23 @@
-import type { Bar, IndicatorPoint, SignalType } from './types';
+import type { Bar, IndicatorPoint, SignalType, WilderRsiState } from './types';
 
 /**
  * Exact Wilder's 14-period Relative Strength Index (RMA / SMMA smoothing).
- * Matches thinkorswim / TradingView `ta.rsi(close, 14)` when fed sufficient warmup bars (~45-50 days).
+ * Matches thinkorswim / TradingView `ta.rsi(close, 14)` when fed sufficient warmup bars (~35+ days).
  *
- * Returns an array of identical length to `bars`, with `null` for the first `period` elements.
+ * Returns both the full aligned series and the prior-bar Wilder smoothing state
+ * (`prevClose`, `prevAvgGain`, `prevAvgLoss`) so live 20-second price ticks can
+ * compute 100% exact Wilder RSI(14) in O(1) without approximation or drift.
  */
-export function computeWilderRsiSeries(
+export function computeWilderRsiWithState(
   bars: Bar[],
   period = 14
-): Array<number | null> {
+): {
+  series: Array<number | null>;
+  prevState: WilderRsiState | null;
+} {
   const n = bars.length;
-  const result: Array<number | null> = new Array(n).fill(null);
-  if (n <= period) return result;
+  const series: Array<number | null> = new Array(n).fill(null);
+  if (n <= period) return { series, prevState: null };
 
   let gainSum = 0;
   let lossSum = 0;
@@ -29,9 +34,20 @@ export function computeWilderRsiSeries(
   let avgGain = gainSum / period;
   let avgLoss = lossSum / period;
 
-  result[period] = rsiFromAvgs(avgGain, avgLoss);
+  series[period] = rsiFromAvgs(avgGain, avgLoss);
+
+  let prevState: WilderRsiState | null = null;
 
   for (let i = period + 1; i < n; i++) {
+    if (i === n - 1) {
+      // Save exact Wilder state BEFORE the final/forming bar
+      prevState = {
+        prevClose: bars[i - 1].close,
+        prevAvgGain: avgGain,
+        prevAvgLoss: avgLoss,
+      };
+    }
+
     const delta = bars[i].close - bars[i - 1].close;
     const gain = delta > 0 ? delta : 0;
     const loss = delta < 0 ? -delta : 0;
@@ -39,10 +55,34 @@ export function computeWilderRsiSeries(
     avgGain = (avgGain * (period - 1) + gain) / period;
     avgLoss = (avgLoss * (period - 1) + loss) / period;
 
-    result[i] = rsiFromAvgs(avgGain, avgLoss);
+    series[i] = rsiFromAvgs(avgGain, avgLoss);
   }
 
-  return result;
+  return { series, prevState };
+}
+
+export function computeWilderRsiSeries(
+  bars: Bar[],
+  period = 14
+): Array<number | null> {
+  return computeWilderRsiWithState(bars, period).series;
+}
+
+/**
+ * Computes 100% exact Wilder's RSI(14) for a live tick on the current forming candle
+ * using the saved RMA averages from the immediately preceding completed candle.
+ */
+export function computeLiveWilderRsiFromState(
+  state: WilderRsiState,
+  livePrice: number,
+  period = 14
+): number {
+  const delta = livePrice - state.prevClose;
+  const gain = delta > 0 ? delta : 0;
+  const loss = delta < 0 ? -delta : 0;
+  const avgGain = (state.prevAvgGain * (period - 1) + gain) / period;
+  const avgLoss = (state.prevAvgLoss * (period - 1) + loss) / period;
+  return rsiFromAvgs(avgGain, avgLoss);
 }
 
 function rsiFromAvgs(avgGain: number, avgLoss: number): number {
@@ -137,6 +177,8 @@ const etDateFormatter = new Intl.DateTimeFormat('en-CA', {
 
 /**
  * Daily-anchored Volume Weighted Average Price (VWAP), resetting each US Eastern trading day.
+ * Uses exact trade-weighted exchange VWAP (`bar.vw`) from SIP bars when available,
+ * falling back to typical price `(H + L + C) / 3` only when `vw` is absent.
  */
 export function computeSessionVwap(bars: Bar[]): IndicatorPoint[] {
   const points: IndicatorPoint[] = [];
@@ -151,12 +193,15 @@ export function computeSessionVwap(bars: Bar[]): IndicatorPoint[] {
       cumPV = 0;
       cumV = 0;
     }
-    const typical = (bar.high + bar.low + bar.close) / 3;
+    const barPrice =
+      typeof bar.vw === 'number' && Number.isFinite(bar.vw) && bar.vw > 0
+        ? bar.vw
+        : (bar.high + bar.low + bar.close) / 3;
     const vol = Math.max(bar.volume, 0);
-    cumPV += typical * vol;
+    cumPV += barPrice * vol;
     cumV += vol;
 
-    const value = cumV > 0 ? cumPV / cumV : typical;
+    const value = cumV > 0 ? cumPV / cumV : barPrice;
     points.push({ time: bar.time, value: round4(value) });
   }
 
@@ -180,7 +225,7 @@ export function classifyRsiSignal(
 }
 
 /**
- * Computes approximate average daily volume from intraday bars over the trailing trading days.
+ * Computes average daily volume from intraday bars over the trailing trading days.
  */
 export function computeAvgDailyVolume(bars: Bar[]): number {
   if (bars.length === 0) return 0;
@@ -191,7 +236,6 @@ export function computeAvgDailyVolume(bars: Bar[]): number {
   }
   const days = Array.from(volByDay.values());
   if (days.length === 0) return 0;
-  // Exclude potentially incomplete latest day if we have > 3 days
   const sample = days.length > 3 ? days.slice(0, -1) : days;
   const total = sample.reduce((sum, v) => sum + v, 0);
   return Math.round(total / sample.length);

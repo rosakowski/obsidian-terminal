@@ -1,15 +1,17 @@
 import {
   extractSnapshotLiveQuote,
+  fetchAlpacaCalendar,
   fetchAlpacaMarketStatus,
   fetchIexSnapshots,
+  fetchSip30MinBarsComplete,
   fetchSipDailyBarsSweep,
-  fetchSipHourlyBarsComplete,
   type AlpacaAuth,
 } from './alpaca';
 import {
   getPreviousDayClose,
   resampleToTwoHourBars,
   stitchLiveQuoteIntoBars,
+  type MarketCalendarMap,
 } from './bars';
 import { getOrSetCache } from './cache';
 import type { ResolvedCredentials } from './credentials';
@@ -22,8 +24,10 @@ import {
   computeDonchianChannels,
   computeSessionVwap,
   computeWilderRsiSeries,
+  computeWilderRsiWithState,
   round2,
 } from './indicators';
+import { getEtParts } from './market-hours';
 import { DEFAULT_SYMBOLS, getSymbolMeta } from './universe';
 import type {
   Bar,
@@ -53,6 +57,39 @@ export function getServerEnvCredentials(): ResolvedCredentials {
   };
 }
 
+async function getCachedCalendar(
+  alpacaAuth: AlpacaAuth,
+  isByok: boolean
+): Promise<MarketCalendarMap> {
+  const res = await getOrSetCache<MarketCalendarMap>(
+    'alpaca:calendar-v1',
+    86400,
+    ['calendar'],
+    () => fetchAlpacaCalendar(alpacaAuth),
+    isByok
+  );
+  return res.data;
+}
+
+/**
+ * Finds the official consolidated SIP previous trading day close from daily SIP bars
+ * relative to the latest bar's Eastern date.
+ */
+function getSipPrevDailyClose(
+  dailyBars: Array<{ t: string; c: number }> | undefined,
+  lastBarTimeSec: number
+): number | null {
+  if (!dailyBars || dailyBars.length < 2) return null;
+  const lastEtDate = getEtParts(new Date(lastBarTimeSec * 1000)).dateKey;
+  for (let i = dailyBars.length - 1; i >= 0; i--) {
+    const barEtDate = dailyBars[i].t.slice(0, 10);
+    if (barEtDate < lastEtDate && dailyBars[i].c > 0) {
+      return dailyBars[i].c;
+    }
+  }
+  return null;
+}
+
 async function runTwoStageLiveScan(params: {
   symbols: string[];
   sessionMode: SessionMode;
@@ -76,7 +113,7 @@ async function runTwoStageLiveScan(params: {
     priceBandMax,
   } = params;
 
-  const [clockRes, earningsRes, dailyRes] = await Promise.all([
+  const [clockRes, calendar, earningsRes, dailyRes] = await Promise.all([
     getOrSetCache(
       'alpaca:clock',
       45,
@@ -84,6 +121,7 @@ async function runTwoStageLiveScan(params: {
       () => fetchAlpacaMarketStatus(alpacaAuth),
       isByok
     ),
+    getCachedCalendar(alpacaAuth, isByok),
     finnhubKey
       ? getOrSetCache<Record<string, EarningsInfo>>(
           'finnhub:earnings-14d',
@@ -106,7 +144,7 @@ async function runTwoStageLiveScan(params: {
           sipCutoffIso: new Date(Date.now() - 16 * 60000).toISOString(),
         })
       : getOrSetCache(
-          'alpaca:daily-sip-sweep-v1',
+          'alpaca:daily-sip-sweep-v2',
           150,
           ['daily-sweep'],
           () => fetchSipDailyBarsSweep(symbols, alpacaAuth, 45),
@@ -116,6 +154,7 @@ async function runTwoStageLiveScan(params: {
 
   const marketStatus = clockRes.data;
   const earningsMap = earningsRes.data;
+  const dailyBarsMap = dailyRes.barsBySymbol;
 
   let deepSymbols: string[];
   let screenedCount: number;
@@ -124,7 +163,6 @@ async function runTwoStageLiveScan(params: {
     deepSymbols = symbols;
     screenedCount = symbols.length;
   } else {
-    const dailyBarsMap = dailyRes.barsBySymbol;
     const activeDailySymbols = Object.keys(dailyBarsMap);
     screenedCount = activeDailySymbols.length;
 
@@ -163,22 +201,23 @@ async function runTwoStageLiveScan(params: {
     deepSymbols = scored.slice(0, 56).map((s) => s.symbol);
   }
 
-  const [hourlyRes, rawSnaps] = await Promise.all([
-    fetchSipHourlyBarsComplete(deepSymbols, alpacaAuth, {
+  // Stage 2: Exact 30Min Consolidated SIP bars (~1.3 pages/ticker) + live IEX snapshots
+  const [bars30Res, rawSnaps] = await Promise.all([
+    fetchSip30MinBarsComplete(deepSymbols, alpacaAuth, {
       lookbackDays: 35,
       concurrency: 6,
     }),
     fetchIexSnapshots(deepSymbols, alpacaAuth),
   ]);
 
-  const { barsBySymbol, sipCutoffIso } = hourlyRes;
+  const { barsBySymbol, sipCutoffIso } = bars30Res;
   const rows: ScanRow[] = [];
 
   for (const sym of deepSymbols) {
     const raw = barsBySymbol[sym];
     if (!raw || raw.length < 20) continue;
 
-    let bars = resampleToTwoHourBars(raw, sessionMode, '1Hour');
+    let bars = resampleToTwoHourBars(raw, sessionMode, calendar);
     if (bars.length < 18) continue;
 
     const snap = extractSnapshotLiveQuote(rawSnaps[sym]);
@@ -190,6 +229,7 @@ async function runTwoStageLiveScan(params: {
         snap.price,
         snap.timestampSec,
         sessionMode,
+        calendar,
         {
           high: snap.high,
           low: snap.low,
@@ -201,14 +241,24 @@ async function runTwoStageLiveScan(params: {
       liveStitched = stitched.stitched;
     }
 
-    const rsiSeries = computeWilderRsiSeries(bars, 14);
+    const { series: rsiSeries, prevState: rsiState } = computeWilderRsiWithState(
+      bars,
+      14
+    );
     const latestRsi = rsiSeries[rsiSeries.length - 1];
     const prevRsi = rsiSeries[rsiSeries.length - 2];
     if (latestRsi === null || prevRsi === null) continue;
 
     const meta = getSymbolMeta(sym);
     const lastBar = bars[bars.length - 1];
-    const prevClose = snap.prevClose ?? getPreviousDayClose(bars);
+
+    // Prefer consolidated SIP official previous day's close over IEX-only prevDailyBar
+    const prevClose =
+      getSipPrevDailyClose(dailyBarsMap[sym], lastBar.time) ??
+      getPreviousDayClose(bars) ??
+      snap.prevClose ??
+      lastBar.open;
+
     const changePct =
       prevClose > 0
         ? round2(((lastBar.close - prevClose) / prevClose) * 100)
@@ -231,6 +281,7 @@ async function runTwoStageLiveScan(params: {
       prevRsi,
       rsiDelta: round2(latestRsi - prevRsi),
       distanceTo30: round2(latestRsi - 30),
+      rsiState: rsiState ?? undefined,
       signal,
       isOnDeck:
         lastBar.close >= 30 &&
@@ -282,7 +333,8 @@ export async function getCachedScan(options: {
 }): Promise<ScanResponse> {
   const sessionMode: SessionMode = options.sessionMode === 'ext' ? 'ext' : 'rth';
   const creds = options.creds ?? getServerEnvCredentials();
-  const customSymbols = options.symbols && options.symbols.length > 0 ? options.symbols : [];
+  const customSymbols =
+    options.symbols && options.symbols.length > 0 ? options.symbols : [];
   const usedCustomUniverse = customSymbols.length > 0;
   const boundedSymbols = usedCustomUniverse
     ? creds.isByok
@@ -306,10 +358,10 @@ export async function getCachedScan(options: {
   const skipCache = creds.isByok;
   const effectiveTtl = options.forceRefresh && !creds.isByok ? 60 : 150;
   const cacheKey = usedCustomUniverse
-    ? `scan:v4:${sessionMode}:custom:${boundedSymbols.slice().sort().join(',')}`
+    ? `scan:v5:${sessionMode}:custom:${boundedSymbols.slice().sort().join(',')}`
     : isDefaultPriceBand
-      ? `scan:v4:${sessionMode}:default`
-      : `scan:v4:${sessionMode}:${Math.floor(minP / 10) * 10}-${Math.ceil(maxP / 10) * 10}`;
+      ? `scan:v5:${sessionMode}:default`
+      : `scan:v5:${sessionMode}:${Math.floor(minP / 10) * 10}-${Math.ceil(maxP / 10) * 10}`;
 
   const cached = await getOrSetCache<ScanResponse>(
     cacheKey,
@@ -355,11 +407,11 @@ export async function getCachedChart(options: {
   };
 
   const cached = await getOrSetCache<ChartResponse>(
-    `chart:v4:${symbol}:${sessionMode}`,
+    `chart:v5:${symbol}:${sessionMode}`,
     30,
     ['chart', `chart:${symbol}`],
     async () => {
-      const [clockRes, sipRes, snaps] = await Promise.all([
+      const [clockRes, calendar, sipRes, snaps] = await Promise.all([
         getOrSetCache(
           'alpaca:clock',
           45,
@@ -367,7 +419,8 @@ export async function getCachedChart(options: {
           () => fetchAlpacaMarketStatus(alpacaAuth),
           creds.isByok
         ),
-        fetchSipHourlyBarsComplete([symbol], alpacaAuth, {
+        getCachedCalendar(alpacaAuth, creds.isByok),
+        fetchSip30MinBarsComplete([symbol], alpacaAuth, {
           lookbackDays: 35,
           concurrency: 1,
         }),
@@ -376,7 +429,7 @@ export async function getCachedChart(options: {
 
       const meta = getSymbolMeta(symbol);
       const rawBars = sipRes.barsBySymbol[symbol] ?? [];
-      let fullBars = resampleToTwoHourBars(rawBars, sessionMode, '1Hour');
+      let fullBars = resampleToTwoHourBars(rawBars, sessionMode, calendar);
 
       if (fullBars.length === 0) {
         return buildDemoChartResponse(symbol, sessionMode);
@@ -395,6 +448,7 @@ export async function getCachedChart(options: {
           iex.price,
           iex.timestampSec,
           sessionMode,
+          calendar,
           {
             high: iex.high,
             low: iex.low,
@@ -410,6 +464,7 @@ export async function getCachedChart(options: {
           finnhubQuote.price,
           finnhubQuote.timestampSec,
           sessionMode,
+          calendar,
           {
             high: finnhubQuote.price,
             low: finnhubQuote.price,
@@ -437,8 +492,13 @@ export async function getCachedChart(options: {
         );
 
       const lastBar = bars[bars.length - 1];
+      // Prefer consolidated SIP prior-day close (matches scanner table & official close)
       const prevClose =
-        finnhubQuote?.prevClose ?? iex.prevClose ?? getPreviousDayClose(fullBars);
+        getPreviousDayClose(fullBars) ||
+        finnhubQuote?.prevClose ||
+        iex.prevClose ||
+        lastBar?.open ||
+        0;
       const changePct =
         prevClose > 0 && lastBar
           ? round2(((lastBar.close - prevClose) / prevClose) * 100)

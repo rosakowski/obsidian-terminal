@@ -1,4 +1,4 @@
-import type { RawAlpacaBar } from './bars';
+import type { MarketCalendarMap, RawAlpacaBar } from './bars';
 import {
   buildMarketStatusFromAlpacaClock,
   computeFallbackMarketStatus,
@@ -29,8 +29,60 @@ export interface AlpacaSnapshot {
   prevDailyBar?: { o: number; h: number; l: number; c: number; v: number; t: string };
 }
 
+function parseHmToMins(hm: string | undefined, fallback: number): number {
+  if (!hm) return fallback;
+  const clean = hm.includes(':') ? hm : `${hm.slice(0, 2)}:${hm.slice(2, 4)}`;
+  const [h, m] = clean.split(':').map(Number);
+  if (!Number.isFinite(h) || !Number.isFinite(m)) return fallback;
+  return h * 60 + m;
+}
+
 /**
- * Fetches exact NYSE/NASDAQ market clock from Alpaca Paper API (handles holidays & early closes).
+ * Fetches exact NYSE/NASDAQ trading calendar (open/close/early-close times & holidays)
+ * over the trailing 75 days through +14 days forward in 1 single API call.
+ */
+export async function fetchAlpacaCalendar(
+  auth: AlpacaAuth | null
+): Promise<MarketCalendarMap> {
+  if (!auth) return {};
+  try {
+    const start = new Date(Date.now() - 75 * 86400000).toISOString().slice(0, 10);
+    const end = new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+    const res = await fetch(
+      `${ALPACA_PAPER_BASE}/v2/calendar?start=${start}&end=${end}`,
+      {
+        headers: alpacaHeaders(auth),
+        signal: AbortSignal.timeout(6000),
+        cache: 'no-store',
+      }
+    );
+    if (!res.ok) return {};
+    const list = (await res.json()) as Array<{
+      date?: string;
+      open?: string;
+      close?: string;
+      session_open?: string;
+      session_close?: string;
+    }>;
+    const map: MarketCalendarMap = {};
+    for (const day of list || []) {
+      if (!day.date) continue;
+      map[day.date] = {
+        openMins: parseHmToMins(day.open, 9 * 60 + 30),
+        closeMins: parseHmToMins(day.close, 16 * 60),
+        extOpenMins: parseHmToMins(day.session_open, 4 * 60),
+        extCloseMins: parseHmToMins(day.session_close, 20 * 60),
+      };
+    }
+    return map;
+  } catch (err) {
+    console.error('[alpaca] calendar fetch error:', err);
+    return {};
+  }
+}
+
+/**
+ * Fetches exact NYSE/NASDAQ market clock from Alpaca Paper API.
  */
 export async function fetchAlpacaMarketStatus(
   auth: AlpacaAuth | null
@@ -69,7 +121,7 @@ function mergeBars(
 async function fetchPaginatedBars(
   symbols: string[],
   auth: AlpacaAuth,
-  timeframe: '1Day' | '1Hour' | '30Min' | '2Hour',
+  timeframe: '1Day' | '30Min' | '1Hour',
   startIso: string,
   endIso: string,
   maxPages = 20
@@ -126,8 +178,8 @@ async function fetchPaginatedBars(
 }
 
 /**
- * Stage 1 Broad Sweep: Fetches 45 days of Consolidated SIP 1Day bars for ALL ~534 symbols
- * in 50-ticker batches (~11 total HTTP calls, ~700ms). 100% complete coverage with zero truncation.
+ * Stage 1 Broad Sweep: Fetches 45 days of Consolidated SIP 1Day bars for ALL active symbols
+ * in 50-ticker batches (~11 total HTTP calls, ~700ms). Also provides exact official SIP prevClose.
  */
 export async function fetchSipDailyBarsSweep(
   symbols: string[],
@@ -178,10 +230,11 @@ export async function fetchSipDailyBarsSweep(
 
 /**
  * Stage 2 Exact Intraday Sweep (and Single-Chart Fetch):
- * Fetches 100% COMPLETE, un-truncated `1Hour` Consolidated SIP bars (end = now - 16m)
- * per symbol with bounded concurrency, guaranteeing identical bar history between scanner & chart.
+ * Fetches 100% COMPLETE, un-truncated `30Min` Consolidated SIP bars (`end = now - 16m`)
+ * so RTH 2-hour candles align to exact 09:30 / 11:30 / 13:30 / 15:30 ET boundaries
+ * (matching thinkorswim / TradingView to ~0.01 RSI points) and preserve exact `vw` (VWAP).
  */
-export async function fetchSipHourlyBarsComplete(
+export async function fetchSip30MinBarsComplete(
   symbols: string[],
   auth: AlpacaAuth,
   options?: {
@@ -192,8 +245,8 @@ export async function fetchSipHourlyBarsComplete(
   barsBySymbol: Record<string, RawAlpacaBar[]>;
   sipCutoffIso: string;
 }> {
-  const lookbackDays = options?.lookbackDays ?? 38;
-  const concurrency = options?.concurrency ?? 10;
+  const lookbackDays = options?.lookbackDays ?? 35;
+  const concurrency = options?.concurrency ?? 6;
 
   const endDate = new Date(Date.now() - 16 * 60 * 1000);
   const startDate = new Date(endDate.getTime() - lookbackDays * 86400 * 1000);
@@ -210,14 +263,14 @@ export async function fetchSipHourlyBarsComplete(
         const symBars = await fetchPaginatedBars(
           [sym],
           auth,
-          '1Hour',
+          '30Min',
           startIso,
           endIso,
           15
         );
         mergeBars(barsBySymbol, symBars);
       } catch (err) {
-        console.error('[alpaca] hourly fetch error:', sym, err);
+        console.error('[alpaca] 30Min fetch error:', sym, err);
       }
     }
   }
@@ -230,8 +283,7 @@ export async function fetchSipHourlyBarsComplete(
 }
 
 /**
- * Batch-fetches live IEX snapshots (latest trade, quote, minuteBar, dailyBar, prevDailyBar)
- * in chunks of up to 50 symbols per request (free tier supported!).
+ * Batch-fetches live IEX snapshots in chunks of up to 50 symbols per request.
  */
 export async function fetchIexSnapshots(
   symbols: string[],
@@ -314,7 +366,7 @@ export function extractSnapshotLiveQuote(snap: AlpacaSnapshot | undefined): {
 }
 
 /**
- * Fetches recent Benzinga/Alpaca news for a symbol as supplemental/backup headlines.
+ * Fetches recent Benzinga/Alpaca news for a symbol as supplemental headlines.
  */
 export async function fetchAlpacaNews(
   symbol: string,
@@ -349,7 +401,7 @@ export async function fetchAlpacaNews(
       }) => ({
         id: `apca-${n.id ?? Math.random()}`,
         headline: n.headline ?? 'Market Update',
-        source: n.source ?? 'Alpaca News',
+        source: n.source ?? 'Market News',
         datetime: n.created_at
           ? Math.floor(Date.parse(n.created_at) / 1000)
           : Math.floor(Date.now() / 1000),

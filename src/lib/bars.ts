@@ -8,7 +8,28 @@ export interface RawAlpacaBar {
   l: number;
   c: number;
   v: number;
+  vw?: number; // Exact SIP trade-weighted VWAP
 }
+
+export interface TradingDayHours {
+  /** RTH open in ET minutes from midnight (default 570 = 09:30) */
+  openMins: number;
+  /** RTH close in ET minutes from midnight (960 = 16:00 normal, 780 = 13:00 early close) */
+  closeMins: number;
+  /** Extended hours open in ET minutes (default 240 = 04:00) */
+  extOpenMins: number;
+  /** Extended hours close in ET minutes (1200 = 20:00 normal, 1020 = 17:00 early close) */
+  extCloseMins: number;
+}
+
+export type MarketCalendarMap = Record<string, TradingDayHours>;
+
+/** Fallback early-close days if calendar lookup is unavailable */
+const FALLBACK_EARLY_CLOSES = new Set([
+  '2025-07-03', '2025-11-28', '2025-12-24',
+  '2026-11-27', '2026-12-24',
+  '2027-11-26',
+]);
 
 /**
  * Converts a YYYY-MM-DD + ET hour/minute to exact UTC epoch seconds,
@@ -21,12 +42,9 @@ function etWallClockToUtcSec(
   hour: number,
   minute: number
 ): number {
-  // Initial guess assuming UTC
   const guessMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0);
   const etAtGuess = getEtParts(new Date(guessMs));
-  // Compute offset in minutes between guess UTC and ET wall clock at guess
-  const guessWallMin =
-    Date.UTC(year, month - 1, day, hour, minute) / 60000;
+  const guessWallMin = Date.UTC(year, month - 1, day, hour, minute) / 60000;
   const actualEtWallMin =
     Date.UTC(
       etAtGuess.year,
@@ -36,7 +54,6 @@ function etWallClockToUtcSec(
       etAtGuess.minute
     ) / 60000;
   const offsetMin = guessWallMin - actualEtWallMin;
-  // Refine once around DST boundaries
   const firstPassMs = guessMs + offsetMin * 60000;
   const etCheck = getEtParts(new Date(firstPassMs));
   const checkWallMin =
@@ -51,87 +68,105 @@ function etWallClockToUtcSec(
   return Math.floor((firstPassMs + deltaMin * 60000) / 1000);
 }
 
+function getSessionBoundsForDate(
+  dateKey: string,
+  calendar?: MarketCalendarMap
+): TradingDayHours | null {
+  if (calendar && Object.keys(calendar).length > 0) {
+    // If we have the official NYSE calendar covering this window, strictly honor it
+    const entry = calendar[dateKey];
+    if (entry) return entry;
+    // Check if dateKey falls inside calendar range (if so, it's a holiday -> closed!)
+    const keys = Object.keys(calendar);
+    const minKey = keys[0];
+    const maxKey = keys[keys.length - 1];
+    if (dateKey >= minKey && dateKey <= maxKey) {
+      return null;
+    }
+  }
+  const isEarly = FALLBACK_EARLY_CLOSES.has(dateKey);
+  return {
+    openMins: 9 * 60 + 30,
+    closeMins: isEarly ? 13 * 60 : 16 * 60,
+    extOpenMins: 4 * 60,
+    extCloseMins: isEarly ? 17 * 60 : 20 * 60,
+  };
+}
+
 /**
  * Maps an intraday timestamp (UTC seconds) into its canonical 2-hour candle bucket
- * according to the selected trading session:
+ * using exact NYSE/thinkorswim session boundaries and official early-close hours:
  *
- * - RTH (9:30–16:00 ET):
- *   When resampling 30Min bars: exact thinkorswim boundaries:
- *     09:30–11:29 -> 09:30 ET
- *     11:30–13:29 -> 11:30 ET
- *     13:30–15:29 -> 13:30 ET
- *     15:30–15:59 -> 15:30 ET
- *   When resampling 1Hour bars (starts at :00):
- *     09:00–10:59 -> 09:30 ET (bucket 0)
- *     11:00–12:59 -> 11:30 ET (bucket 1)
- *     13:00–14:59 -> 13:30 ET (bucket 2)
- *     15:00–15:59 -> 15:30 ET (bucket 3)
+ * - RTH (`rth`) from `30Min` bars:
+ *     09:30–11:29 ET -> 09:30 ET
+ *     11:30–13:29 ET -> 11:30 ET (stops cleanly at 13:00 on early-close days!)
+ *     13:30–15:29 ET -> 13:30 ET
+ *     15:30–15:59 ET -> 15:30 ET
  *
- * - EXT (04:00–20:00 ET):
- *   2-hour even boundaries: 04:00, 06:00, 08:00, 10:00, 12:00, 14:00, 16:00, 18:00 ET
+ * - EXT (`ext`):
+ *     04:00–20:00 ET (or 17:00 ET on early-close days) in 2-hour buckets:
+ *     04:00, 06:00, 08:00, 10:00, 12:00, 14:00, 16:00, 18:00 ET
  */
 export function getTwoHourBucketUtcSec(
   timestampSec: number,
   sessionMode: SessionMode,
-  sourceGranularity: '30Min' | '1Hour' = '1Hour'
+  calendar?: MarketCalendarMap
 ): number | null {
   const et = getEtParts(new Date(timestampSec * 1000));
   if (et.weekday === 'Sat' || et.weekday === 'Sun') return null;
 
+  const bounds = getSessionBoundsForDate(et.dateKey, calendar);
+  if (!bounds) return null;
+
   const mins = et.hour * 60 + et.minute;
 
   if (sessionMode === 'rth') {
-    if (sourceGranularity === '30Min') {
-      // Exact RTH 9:30 AM – 4:00 PM ET
-      if (mins < 9 * 60 + 30 || mins >= 16 * 60) return null;
-      const offsetFromOpen = mins - (9 * 60 + 30);
-      const bucketIndex = Math.floor(offsetFromOpen / 120); // 0, 1, 2, 3
-      const bucketStartMin = 9 * 60 + 30 + bucketIndex * 120;
-      return etWallClockToUtcSec(
-        et.year,
-        et.month,
-        et.day,
-        Math.floor(bucketStartMin / 60),
-        bucketStartMin % 60
-      );
-    } else {
-      // 1Hour bars from Alpaca are stamped at 09:00, 10:00, 11:00, 12:00, 13:00, 14:00, 15:00 ET
-      if (mins < 9 * 60 || mins >= 16 * 60) return null;
-      const bucketIndex = Math.floor((mins - 9 * 60) / 120); // 0..3
-      const bucketStartMin = 9 * 60 + 30 + bucketIndex * 120; // label at 09:30, 11:30, 13:30, 15:30 ET
-      return etWallClockToUtcSec(
-        et.year,
-        et.month,
-        et.day,
-        Math.floor(bucketStartMin / 60),
-        bucketStartMin % 60
-      );
-    }
+    if (mins < bounds.openMins || mins >= bounds.closeMins) return null;
+    const offsetFromOpen = mins - bounds.openMins;
+    const bucketIndex = Math.floor(offsetFromOpen / 120); // 0, 1, 2, 3
+    const bucketStartMin = bounds.openMins + bucketIndex * 120;
+    return etWallClockToUtcSec(
+      et.year,
+      et.month,
+      et.day,
+      Math.floor(bucketStartMin / 60),
+      bucketStartMin % 60
+    );
   } else {
-    // Extended hours: 04:00 – 20:00 ET in 2-hour buckets
-    if (mins < 4 * 60 || mins >= 20 * 60) return null;
+    if (mins < bounds.extOpenMins || mins >= bounds.extCloseMins) return null;
     const bucketHour = 4 + Math.floor((et.hour - 4) / 2) * 2;
     return etWallClockToUtcSec(et.year, et.month, et.day, bucketHour, 0);
   }
 }
 
 /**
- * Resamples raw Alpaca bars (1Hour or 30Min) into sorted 2-hour OHLCV candles.
+ * Resamples raw Alpaca `30Min` SIP bars into exact sorted 2-hour OHLCV + trade-weighted VWAP candles.
  */
 export function resampleToTwoHourBars(
   rawBars: RawAlpacaBar[],
   sessionMode: SessionMode,
-  sourceGranularity: '30Min' | '1Hour' = '1Hour'
+  calendar?: MarketCalendarMap
 ): Bar[] {
   if (!rawBars || rawBars.length === 0) return [];
 
-  const buckets = new Map<number, Bar>();
+  interface AccBar extends Bar {
+    pvSum: number;
+    vSum: number;
+  }
+
+  const buckets = new Map<number, AccBar>();
 
   for (const rb of rawBars) {
     const ts = Math.floor(Date.parse(rb.t) / 1000);
     if (!Number.isFinite(ts)) continue;
-    const bucketSec = getTwoHourBucketUtcSec(ts, sessionMode, sourceGranularity);
+    const bucketSec = getTwoHourBucketUtcSec(ts, sessionMode, calendar);
     if (bucketSec === null) continue;
+
+    const barVw =
+      typeof rb.vw === 'number' && Number.isFinite(rb.vw) && rb.vw > 0
+        ? rb.vw
+        : (rb.h + rb.l + rb.c) / 3;
+    const vol = Math.max(rb.v, 0);
 
     const existing = buckets.get(bucketSec);
     if (!existing) {
@@ -141,29 +176,38 @@ export function resampleToTwoHourBars(
         high: rb.h,
         low: rb.l,
         close: rb.c,
-        volume: rb.v,
+        volume: vol,
+        vw: barVw,
+        pvSum: barVw * vol,
+        vSum: vol,
       });
     } else {
       if (rb.h > existing.high) existing.high = rb.h;
       if (rb.l < existing.low) existing.low = rb.l;
       existing.close = rb.c;
-      existing.volume += rb.v;
+      existing.volume += vol;
+      existing.pvSum += barVw * vol;
+      existing.vSum += vol;
+      existing.vw = existing.vSum > 0 ? existing.pvSum / existing.vSum : barVw;
     }
   }
 
-  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+  return Array.from(buckets.values())
+    .sort((a, b) => a.time - b.time)
+    .map(({ pvSum: _pv, vSum: _v, ...bar }) => bar);
 }
 
 /**
  * Stitches a live trade/quote onto the trailing 2-hour candle series.
- * Only appends/updates when the quote timestamp falls within the active session
- * and is at or after the most recent historical bar.
+ * Strictly honors official NYSE calendar hours so after-hours / early-close prints
+ * never corrupt Regular Trading Hours candles.
  */
 export function stitchLiveQuoteIntoBars(
   bars: Bar[],
   livePrice: number | null | undefined,
   liveTimestampSec: number | null | undefined,
   sessionMode: SessionMode,
+  calendar?: MarketCalendarMap,
   extra?: { high?: number; low?: number; open?: number; volume?: number }
 ): { bars: Bar[]; stitched: boolean } {
   if (
@@ -177,13 +221,16 @@ export function stitchLiveQuoteIntoBars(
     return { bars, stitched: false };
   }
 
-  const bucketSec = getTwoHourBucketUtcSec(liveTimestampSec, sessionMode, '30Min');
+  const bucketSec = getTwoHourBucketUtcSec(liveTimestampSec, sessionMode, calendar);
   if (bucketSec === null) {
     return { bars, stitched: false };
   }
 
   const last = bars[bars.length - 1];
-  if (bucketSec < last.time) {
+  // Do not overwrite historical finalized candles once the live print is older than or
+  // within the already-finalized SIP window (> 16 min ago).
+  const sipCutoffSec = Math.floor(Date.now() / 1000) - 16 * 60;
+  if (bucketSec < last.time || liveTimestampSec <= sipCutoffSec) {
     return { bars, stitched: false };
   }
 
@@ -208,6 +255,7 @@ export function stitchLiveQuoteIntoBars(
       low: Math.min(extra?.open ?? last.close, lo),
       close: livePrice,
       volume: extra?.volume ?? 0,
+      vw: livePrice,
       isForming: true,
     });
   }
@@ -216,7 +264,7 @@ export function stitchLiveQuoteIntoBars(
 }
 
 /**
- * Computes previous trading day's closing price from intraday bars (ET calendar day boundary).
+ * Computes previous trading day's closing price from intraday SIP bars (ET calendar day boundary).
  */
 export function getPreviousDayClose(bars: Bar[]): number {
   if (bars.length === 0) return 0;

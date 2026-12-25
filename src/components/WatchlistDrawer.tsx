@@ -146,7 +146,7 @@ export function WatchlistDrawer({
                       ) : (
                         <span className="font-mono text-[10px] text-[#6d798f]">
                           {preset.symbols.length === 0
-                            ? '534'
+                            ? '520'
                             : `${preset.symbols.length}`}
                         </span>
                       )}
@@ -303,7 +303,7 @@ export function WatchlistDrawer({
                 }}
                 className="rounded border border-[#263042] bg-[#0f131c] px-2.5 py-1.5 font-mono text-[11px] text-[#9aa7bd] hover:text-white"
               >
-                Use All US (~534)
+                Use All US (520)
               </button>
               <button
                 type="button"

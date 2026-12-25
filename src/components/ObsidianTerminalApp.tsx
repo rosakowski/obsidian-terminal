@@ -8,7 +8,12 @@ import {
   requestNotificationPermission,
   sendDesktopAlert,
 } from '@/lib/alerts';
-import { classifyRsiSignal, computeWilderRsiSeries, round2 } from '@/lib/indicators';
+import {
+  classifyRsiSignal,
+  computeLiveWilderRsiFromState,
+  computeWilderRsiSeries,
+  round2,
+} from '@/lib/indicators';
 import { getPresetById, WATCHLIST_PRESETS, type WatchlistPreset } from '@/lib/presets';
 import type {
   ChartResponse,
@@ -297,18 +302,22 @@ export function ObsidianTerminalApp({
           return base.map((row) => {
             const q = qMap[row.symbol];
             if (!q || !q.price) return row;
-            const pctMove = row.price > 0 ? (q.price - row.price) / row.price : 0;
-            const estRsi = round2(
-              Math.max(1, Math.min(99, row.rsi + pctMove * 180))
-            );
+            // Exact O(1) Wilder RSI(14) from saved prior-bar smoothing state (zero approximation!)
+            const exactRsi = row.rsiState
+              ? computeLiveWilderRsiFromState(row.rsiState, q.price, 14)
+              : row.rsi;
+            const liveChangePct =
+              row.prevClose > 0
+                ? round2(((q.price - row.prevClose) / row.prevClose) * 100)
+                : q.changePct || row.changePct;
             return {
               ...row,
               price: q.price,
-              changePct: q.changePct || row.changePct,
-              rsi: estRsi,
-              rsiDelta: round2(estRsi - row.prevRsi),
-              distanceTo30: round2(estRsi - 30),
-              signal: classifyRsiSignal(estRsi, row.prevRsi),
+              changePct: liveChangePct,
+              rsi: exactRsi,
+              rsiDelta: round2(exactRsi - row.prevRsi),
+              distanceTo30: round2(exactRsi - 30),
+              signal: classifyRsiSignal(exactRsi, row.prevRsi),
               liveStitched: true,
               quoteSource: q.source,
             };
@@ -740,6 +749,8 @@ export function ObsidianTerminalApp({
             totalNear30={totalNear30}
             totalEarningsFlagged={totalEarningsFlagged}
             hiddenByPriceCount={hiddenByPriceCount}
+            touchMin={Math.min(filters.rsiMin, filters.rsiMax)}
+            touchMax={Math.max(filters.rsiMin, filters.rsiMax)}
             selectedSymbol={selectedSymbol}
             isLoading={isScanning}
             onSelectSymbol={setSelectedSymbol}

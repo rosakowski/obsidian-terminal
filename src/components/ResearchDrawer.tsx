@@ -300,7 +300,7 @@ export function ResearchDrawer({
                     <span>SEC Form 4 Insider Activity</span>
                   </div>
                   <span className="font-mono text-[10px] text-[#7c889e]">
-                    Open-Market Buys vs Sells
+                    Trailing 6 Mo · Open-Market P &amp; S
                   </span>
                 </div>
 
@@ -340,31 +340,42 @@ export function ResearchDrawer({
                       <thead className="sticky top-0 bg-[#0b0e15] text-[10px] text-[#6d798f]">
                         <tr className="border-b border-[#1b2230]">
                           <th className="py-1 text-left">Insider</th>
-                          <th className="py-1 text-center">Code</th>
+                          <th className="py-1 text-center">Action</th>
                           <th className="py-1 text-right">Shares</th>
                           <th className="py-1 text-right">Price</th>
                           <th className="py-1 text-right">Date</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#141923]">
-                        {research.insiders.transactions.slice(0, 12).map((t, idx) => (
-                          <tr key={`${t.name}-${t.transactionDate}-${idx}`}>
-                            <td className="max-w-[140px] truncate py-1.5 pr-2 font-sans text-[#d5deeb]">
-                              {t.name}
-                            </td>
-                            <td className="py-1.5 text-center">
-                              <span
-                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                  t.type === 'buy'
-                                    ? 'bg-[#00e676]/15 text-[#00e676]'
-                                    : t.type === 'sell'
-                                      ? 'bg-[#ff3b5c]/15 text-[#ff5c77]'
-                                      : 'bg-[#1f2736] text-[#9aa7bd]'
-                                }`}
-                              >
-                                {t.transactionCode}
-                              </span>
-                            </td>
+                        {research.insiders.transactions.slice(0, 15).map((t, idx) => {
+                          const actionLabel =
+                            t.type === 'buy'
+                              ? 'BUY'
+                              : t.type === 'sell'
+                                ? 'SELL'
+                                : t.transactionCode === 'A'
+                                  ? 'GRANT'
+                                  : t.transactionCode === 'M'
+                                    ? 'OPT'
+                                    : t.transactionCode;
+                          return (
+                            <tr key={`${t.name}-${t.transactionDate}-${idx}`}>
+                              <td className="max-w-[140px] truncate py-1.5 pr-2 font-sans text-[#d5deeb]">
+                                {t.name}
+                              </td>
+                              <td className="py-1.5 text-center">
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                    t.type === 'buy'
+                                      ? 'bg-[#00e676]/15 text-[#00e676]'
+                                      : t.type === 'sell'
+                                        ? 'bg-[#ff3b5c]/15 text-[#ff5c77]'
+                                        : 'bg-[#1f2736] text-[#9aa7bd]'
+                                  }`}
+                                >
+                                  {actionLabel}
+                                </span>
+                              </td>
                             <td
                               className={`py-1.5 text-right tabular-nums ${
                                 t.change > 0
@@ -382,11 +393,12 @@ export function ResearchDrawer({
                                 ? `$${t.transactionPrice.toFixed(2)}`
                                 : '—'}
                             </td>
-                            <td className="py-1.5 text-right text-[#768399] tabular-nums">
-                              {t.transactionDate.slice(5)}
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="py-1.5 text-right text-[#768399] tabular-nums">
+                                {t.transactionDate.slice(5)}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

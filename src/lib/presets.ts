@@ -11,7 +11,7 @@ export const WATCHLIST_PRESETS: WatchlistPreset[] = [
   {
     id: 'all',
     name: 'All Liquid US Equities',
-    shortName: 'All US (~534)',
+    shortName: 'All US (520)',
     description: 'Full S&P 500 & Nasdaq-100 universe screened for the closest RSI-30 setups.',
     symbols: [],
   },

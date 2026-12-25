@@ -23,6 +23,8 @@ interface ScannerTableProps {
   totalNear30: number;
   totalEarningsFlagged: number;
   hiddenByPriceCount: number;
+  touchMin: number;
+  touchMax: number;
   selectedSymbol: string;
   isLoading: boolean;
   onSelectSymbol: (symbol: string) => void;
@@ -93,7 +95,15 @@ function RsiSparkline({ values }: { values: number[] }) {
   );
 }
 
-function SignalBadge({ row }: { row: ScanRow }) {
+function SignalBadge({
+  row,
+  touchMin,
+  touchMax,
+}: {
+  row: ScanRow;
+  touchMin: number;
+  touchMax: number;
+}) {
   if (row.signal === 'crossed_above') {
     return (
       <span className="inline-flex whitespace-nowrap items-center rounded border border-[#00e676]/40 bg-[#00e676]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#00e676]">
@@ -108,7 +118,7 @@ function SignalBadge({ row }: { row: ScanRow }) {
       </span>
     );
   }
-  if (row.signal === 'touching') {
+  if (row.rsi >= touchMin && row.rsi <= touchMax) {
     return (
       <span className="inline-flex whitespace-nowrap items-center rounded border border-[#00d4ff]/45 bg-[#00d4ff]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#00d4ff]">
         TOUCH 30
@@ -132,6 +142,8 @@ export function ScannerTable({
   totalNear30,
   totalEarningsFlagged,
   hiddenByPriceCount,
+  touchMin,
+  touchMax,
   selectedSymbol,
   isLoading,
   onSelectSymbol,
@@ -392,7 +404,11 @@ export function ScannerTable({
 
                     {/* Signal */}
                     <td className="px-2 py-2">
-                      <SignalBadge row={row} />
+                      <SignalBadge
+                        row={row}
+                        touchMin={touchMin}
+                        touchMax={touchMax}
+                      />
                     </td>
 
                     {/* Avg Vol */}

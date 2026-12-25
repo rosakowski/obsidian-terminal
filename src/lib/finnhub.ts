@@ -236,21 +236,21 @@ export async function fetchFinnhubTickerResearch(
     };
   }
 
-  // SEC Form 4 open-market buys (P) and sells (S), plus awards/exercises
-  const insiders: InsiderTransaction[] = (insidersRaw?.data ?? [])
+  // SEC Form 4 non-derivative transactions over the trailing 180 days (NO premature 20-row truncation!)
+  const cutoff180Str = formatYmd(new Date(today.getTime() - 180 * 86400000));
+  const rawRecent = (insidersRaw?.data ?? [])
     .filter((t) => t.name && t.transactionDate && !t.isDerivative)
+    .filter((t) => (t.transactionDate ?? '') >= cutoff180Str);
+
+  const openMarketPS = rawRecent
     .filter((t) => {
       const code = (t.transactionCode ?? '').toUpperCase();
-      return code === 'P' || code === 'S' || code === 'M' || code === 'A';
+      return code === 'P' || code === 'S';
     })
-    .slice(0, 20)
     .map((t) => {
       const code = (t.transactionCode ?? '').toUpperCase();
       const change = Number(t.change ?? 0);
       const price = Number(t.transactionPrice ?? 0);
-      let type: 'buy' | 'sell' | 'other' = 'other';
-      if (code === 'P') type = 'buy';
-      else if (code === 'S') type = 'sell';
       return {
         name: t.name ?? 'Insider',
         change,
@@ -258,11 +258,38 @@ export async function fetchFinnhubTickerResearch(
         transactionPrice: price,
         transactionDate: t.transactionDate ?? '',
         filingDate: t.filingDate ?? t.transactionDate ?? '',
-        transactionCode: code || '—',
-        type,
+        transactionCode: code,
+        type: (code === 'P' ? 'buy' : 'sell') as 'buy' | 'sell',
         estimatedValue: Math.round(Math.abs(change) * price),
       };
     });
+
+  // Fallback to recent non-derivative grants/exercises ONLY if there are zero open-market P/S filings
+  const insiders: InsiderTransaction[] =
+    openMarketPS.length > 0
+      ? openMarketPS
+      : rawRecent
+          .filter((t) => {
+            const code = (t.transactionCode ?? '').toUpperCase();
+            return code === 'M' || code === 'A';
+          })
+          .slice(0, 15)
+          .map((t) => {
+            const code = (t.transactionCode ?? '').toUpperCase();
+            const change = Number(t.change ?? 0);
+            const price = Number(t.transactionPrice ?? 0);
+            return {
+              name: t.name ?? 'Insider',
+              change,
+              share: Number(t.share ?? 0),
+              transactionPrice: price,
+              transactionDate: t.transactionDate ?? '',
+              filingDate: t.filingDate ?? t.transactionDate ?? '',
+              transactionCode: code,
+              type: 'other' as const,
+              estimatedValue: Math.round(Math.abs(change) * price),
+            };
+          });
 
   // Latest company news
   const news: CompanyNewsItem[] = (Array.isArray(newsRaw) ? newsRaw : [])

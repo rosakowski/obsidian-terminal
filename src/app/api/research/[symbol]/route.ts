@@ -39,7 +39,7 @@ export async function GET(
         : null;
 
     const cached = await getOrSetCache<ResearchResponse>(
-      `research:v1:${symbol}`,
+      `research:v2:${symbol}`,
       1800,
       ['research', `research:${symbol}`],
       async () => {
@@ -97,7 +97,7 @@ export async function GET(
             netShares,
             buyValue,
             sellValue,
-            transactions: fh.insiders,
+            transactions: fh.insiders.slice(0, 25),
           },
           news,
           secFilings,
