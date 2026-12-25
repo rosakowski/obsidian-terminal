@@ -1,6 +1,7 @@
 export type SessionMode = 'rth' | 'ext';
 
 export type RsiFilterMode =
+  | 'oversold_radar'
   | 'touching'
   | 'crossed_below'
   | 'crossed_above'

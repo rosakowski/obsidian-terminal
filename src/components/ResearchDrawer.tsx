@@ -136,7 +136,7 @@ export function ResearchDrawer({
             <div className="flex flex-col items-center justify-center gap-3 py-16">
               <div className="h-6 w-6 animate-spin rounded-full border-2 border-[#1f2937] border-t-[#00d4ff]" />
               <span className="font-mono text-xs text-[#8d99ae]">
-                Fetching Finnhub earnings, SEC Form 4 insiders &amp; EDGAR filings…
+                Loading earnings, insider filings &amp; company news…
               </span>
             </div>
           ) : research ? (
@@ -191,7 +191,7 @@ export function ResearchDrawer({
                   </div>
                 ) : (
                   <p className="mt-1.5 text-xs text-[#8d99ae]">
-                    No earnings release scheduled within the next 90 days on Finnhub calendar.
+                    No earnings release scheduled within the next 90 days.
                   </p>
                 )}
 

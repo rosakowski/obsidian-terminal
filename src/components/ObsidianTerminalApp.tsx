@@ -44,7 +44,7 @@ const BYOK_STORAGE_KEY = 'obsidian_byok_v1';
 const DEFAULT_FILTERS: FilterState = {
   priceMin: 30,
   priceMax: 200,
-  rsiMode: 'touching',
+  rsiMode: 'oversold_radar',
   rsiMin: 28,
   rsiMax: 32,
   minVolume: 0,
@@ -62,6 +62,7 @@ function parseInitialFilters(sp: URLSearchParams): FilterState {
   };
   const rawMode = sp.get('mode');
   const rsiMode: RsiFilterMode =
+    rawMode === 'oversold_radar' ||
     rawMode === 'touching' ||
     rawMode === 'crossed_below' ||
     rawMode === 'crossed_above' ||
@@ -127,7 +128,6 @@ export function ObsidianTerminalApp() {
   const [isLoadingResearch, setIsLoadingResearch] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  const [simulatorOn, setSimulatorOn] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -267,7 +267,7 @@ export function ObsidianTerminalApp() {
   // Shares ONE single batched Alpaca IEX snapshot request across all visitors (3 req/min total)
   // and updates BOTH the scanner table AND the active chart's forming 2H candle + exact Wilder RSI(14).
   useEffect(() => {
-    if (!scanData || simulatorOn) return;
+    if (!scanData) return;
     const isLiveMarket =
       scanData.marketStatus.isOpen ||
       (filters.sessionMode === 'ext' &&
@@ -370,83 +370,7 @@ export function ObsidianTerminalApp() {
 
     const timer = setInterval(pollQuotes, 20_000);
     return () => clearInterval(timer);
-  }, [scanData, simulatorOn, filters.sessionMode, selectedSymbol, byok]);
-
-  // Optional Live Tick Simulator (runs smoothly even when markets are closed)
-  useEffect(() => {
-    if (!simulatorOn || !scanData) {
-      if (!simulatorOn) setLiveRowsOverride(null);
-      return;
-    }
-
-    const tick = setInterval(() => {
-      setLiveRowsOverride((prev) => {
-        const base = prev ?? scanData.rows;
-        return base.map((row) => {
-          if (!row.isOnDeck && row.symbol !== selectedSymbol) return row;
-          const jitter = (Math.random() - 0.5) * 0.0045;
-          const nextPrice = round2(Math.max(1, row.price * (1 + jitter)));
-          const rsiStep = jitter * 220 + (30 - row.rsi) * 0.04;
-          const nextRsi = round2(Math.max(12, Math.min(85, row.rsi + rsiStep)));
-          const nextChangePct =
-            row.prevClose > 0
-              ? round2(((nextPrice - row.prevClose) / row.prevClose) * 100)
-              : row.changePct;
-          return {
-            ...row,
-            price: nextPrice,
-            changePct: nextChangePct,
-            prevRsi: row.rsi,
-            rsi: nextRsi,
-            rsiDelta: round2(nextRsi - row.rsi),
-            distanceTo30: round2(nextRsi - 30),
-            signal: classifyRsiSignal(nextRsi, row.rsi),
-            liveStitched: true,
-          };
-        });
-      });
-
-      // Also live-nudge the currently displayed chart's forming candle & Wilder RSI
-      setChartData((prevChart) => {
-        if (!prevChart || prevChart.bars.length < 16) return prevChart;
-        const bars = prevChart.bars.slice();
-        const last = { ...bars[bars.length - 1] };
-        const pct = (Math.random() - 0.5) * 0.004;
-        const nextClose = round2(Math.max(1, last.close * (1 + pct)));
-        last.close = nextClose;
-        last.high = round2(Math.max(last.high, nextClose));
-        last.low = round2(Math.min(last.low, nextClose));
-        last.volume = Math.round(last.volume + Math.random() * 12000);
-        last.isForming = true;
-        bars[bars.length - 1] = last;
-
-        const recomputed = computeWilderRsiSeries(bars, 14);
-        const latestSimRsi = recomputed[recomputed.length - 1];
-        const nextRsi = prevChart.rsi.slice();
-        if (nextRsi.length > 0 && latestSimRsi !== null) {
-          nextRsi[nextRsi.length - 1] = {
-            time: last.time,
-            value: latestSimRsi,
-          };
-        }
-
-        return {
-          ...prevChart,
-          bars,
-          rsi: nextRsi,
-          latestPrice: nextClose,
-          changePct:
-            prevChart.prevClose > 0
-              ? round2(((nextClose - prevChart.prevClose) / prevChart.prevClose) * 100)
-              : prevChart.changePct,
-          latestRsi: latestSimRsi ?? prevChart.latestRsi,
-          liveStitched: true,
-        };
-      });
-    }, 2500);
-
-    return () => clearInterval(tick);
-  }, [simulatorOn, scanData, selectedSymbol]);
+  }, [scanData, filters.sessionMode, selectedSymbol, byok]);
 
   const activeRows = useMemo(
     () => liveRowsOverride ?? scanData?.rows ?? [],
@@ -478,6 +402,8 @@ export function ObsidianTerminalApp() {
       }
 
       switch (filters.rsiMode) {
+        case 'oversold_radar':
+          return true;
         case 'touching':
           return (
             (row.rsi >= rLow && row.rsi <= rHigh) ||
@@ -491,7 +417,7 @@ export function ObsidianTerminalApp() {
         case 'all_on_deck':
           return row.rsi < 38;
         default:
-          return row.rsi >= rLow && row.rsi <= rHigh;
+          return true;
       }
     });
   }, [activeRows, filters]);
@@ -714,30 +640,17 @@ export function ObsidianTerminalApp() {
         marketStatus={scanData?.marketStatus ?? null}
         dataMode={scanData?.dataMode ?? 'shared_live'}
         scannedCount={scanData?.scannedCount ?? 0}
-        deepScannedCount={scanData?.deepScannedCount}
         universeSize={scanData?.universeSize ?? 534}
         cacheAgeSec={scanData?.cacheAgeSec ?? 0}
         isScanning={isScanning}
-        simulatorOn={simulatorOn}
         audioEnabled={audioEnabled}
         notificationsEnabled={notificationsEnabled}
         usedCustomUniverse={customSymbols.length > 0}
         onRefresh={() => fetchScan(true)}
-        onToggleSimulator={() => {
-          setSimulatorOn((v) => {
-            const next = !v;
-            notify(
-              next
-                ? 'Live Tick Simulator active — forming 2H bars ticking every 2.5s.'
-                : 'Tick Simulator stopped — displaying latest market feed.'
-            );
-            return next;
-          });
-        }}
         onToggleAudio={handleToggleAudio}
         onToggleNotifications={handleToggleNotifications}
         onShareUrl={handleShareUrl}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenWatchlist={() => setSettingsOpen(true)}
       />
 
       <TickerStrip
@@ -756,7 +669,7 @@ export function ObsidianTerminalApp() {
         }}
         onResetDefaults={() => {
           setFilters(DEFAULT_FILTERS);
-          notify('Reset filters to default ($30–$200 · RSI 28–32 · RTH).');
+          notify('Reset filters to default ($30–$200 · Closest to 30 · RTH).');
         }}
       />
 
@@ -788,7 +701,7 @@ export function ObsidianTerminalApp() {
             onSelectSymbol={setSelectedSymbol}
             onOpenResearch={(sym) => setResearchSymbol(sym)}
             onShowOnDeck={() =>
-              setFilters((prev) => ({ ...prev, rsiMode: 'all_on_deck' }))
+              setFilters((prev) => ({ ...prev, rsiMode: 'oversold_radar' }))
             }
           />
         </div>

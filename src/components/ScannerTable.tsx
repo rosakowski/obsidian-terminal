@@ -162,8 +162,18 @@ export function ScannerTable({
         case 'avgVolume':
           return (a.avgVolume - b.avgVolume) * dir;
         case 'distanceTo30':
-        default:
+        default: {
+          // Pin exact RSI-30 touches/crosses at the very top, then rank closest to 30 / lowest RSI
+          const rankOf = (r: ScanRow) =>
+            r.signal === 'touching' ||
+            r.signal === 'crossed_below' ||
+            r.signal === 'crossed_above'
+              ? 0
+              : 1;
+          const rDiff = rankOf(a) - rankOf(b);
+          if (rDiff !== 0) return rDiff;
           return (Math.abs(a.distanceTo30) - Math.abs(b.distanceTo30)) * dir;
+        }
       }
     });
   }, [rows, sortKey, sortAsc]);
@@ -213,28 +223,24 @@ export function ScannerTable({
           <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
             <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#1e293b] border-t-[#00d4ff]" />
             <div className="font-mono text-xs text-[#9aa7bd]">
-              Scanning ~500 liquid US equities via Consolidated SIP 2H bars…
-            </div>
-            <div className="font-mono text-[11px] text-[#5e6a7e]">
-              Computing 48-day warmed Wilder RSI(14) & stitching live quotes
+              Scanning liquid US equities for 30D 2H RSI(14) setups…
             </div>
           </div>
         ) : sortedRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-3 px-6 py-16 text-center">
             <p className="font-mono text-sm text-[#b3bece]">
-              No matching equities under current filter criteria
+              No stocks currently in this narrow RSI band
             </p>
             <p className="max-w-sm text-xs text-[#6d798f]">
-              Try switching to <strong className="text-[#00d4ff]">All On-Deck (&lt; 38)</strong>,
-              widening the price/RSI band, or toggling <strong className="text-white">Tick Sim</strong>.
+              Switch to <strong className="text-[#00d4ff]">Closest to 30</strong> to view the most oversold equities right now.
             </p>
-            {totalOnDeck > 0 && onShowOnDeck ? (
+            {onShowOnDeck ? (
               <button
                 type="button"
                 onClick={onShowOnDeck}
                 className="mt-1 rounded border border-[#00d4ff]/50 bg-[#00d4ff]/12 px-3 py-1.5 font-mono text-xs font-semibold text-[#00d4ff] transition hover:bg-[#00d4ff]/20"
               >
-                View {totalOnDeck} On-Deck (&lt; 38) Equit{totalOnDeck === 1 ? 'y' : 'ies'}
+                Show Closest to RSI 30
               </button>
             ) : null}
           </div>

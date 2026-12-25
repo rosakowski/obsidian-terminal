@@ -100,14 +100,14 @@ export function TickerStrip({
               {symbols.length}
             </span>
             <span className="text-[#8a95a8] uppercase tracking-wider">
-              Matches
+              Targets
             </span>
           </div>
 
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
             {matchingRows.length === 0 ? (
               <span className="font-mono text-xs text-[#647084]">
-                No equities currently match exact filters — widen RSI band or switch to On-Deck (&lt; 38).
+                No tickers in this narrow RSI band — switch to Closest to 30.
               </span>
             ) : (
               matchingRows.slice(0, 40).map((row) => {

@@ -623,7 +623,7 @@ export function ObsidianChart({
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/75">
             <div className="flex items-center gap-2.5 rounded border border-[#1f2736] bg-[#0a0d14] px-3.5 py-2 font-mono text-xs text-[#00d4ff]">
               <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#1f2937] border-t-[#00d4ff]" />
-              <span>Loading 30D 2H SIP candles…</span>
+              <span>Loading 30D 2H chart…</span>
             </div>
           </div>
         ) : null}

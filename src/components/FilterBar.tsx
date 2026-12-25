@@ -23,10 +23,11 @@ interface FilterBarProps {
 }
 
 const RSI_MODES: Array<{ id: RsiFilterMode; label: string; short: string }> = [
+  { id: 'oversold_radar', label: 'Closest to 30 (All)', short: 'Closest 30' },
   { id: 'touching', label: 'Touching 30 (28–32)', short: 'Touch 30' },
-  { id: 'crossed_below', label: 'Crossed Below 30', short: 'Cross ↓30' },
-  { id: 'crossed_above', label: 'Crossed Above 30', short: 'Cross ↑30' },
-  { id: 'all_on_deck', label: 'All On-Deck (< 38)', short: 'On-Deck <38' },
+  { id: 'crossed_below', label: 'Crossed ↓30', short: 'Cross ↓30' },
+  { id: 'crossed_above', label: 'Crossed ↑30', short: 'Cross ↑30' },
+  { id: 'all_on_deck', label: 'On-Deck (< 38)', short: '< 38' },
 ];
 
 const VOL_OPTIONS = [
